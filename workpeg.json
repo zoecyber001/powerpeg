@@ -890,7 +890,7 @@
     {
      "name": "role",
      "type": "string",
-     "description": "owner, manager, front_desk, housekeeping or maintenance."
+     "description": "owner, hotel_admin, manager, front_desk, reservations, housekeeping, maintenance, security, finance, guest, or platform_admin."
     },
     {
      "name": "status",
@@ -906,6 +906,159 @@
      "type": "datetime"
     }
    ]
+  },
+  {
+   "name": "hotel_profile",
+   "description": "Hotel property profile and onboarding completion flag for this business.",
+   "columns": [
+    {
+     "name": "hotel_name",
+     "type": "string",
+     "required": true
+    },
+    {
+     "name": "address",
+     "type": "string"
+    },
+    {
+     "name": "city",
+     "type": "string"
+    },
+    {
+     "name": "phone",
+     "type": "string"
+    },
+    {
+     "name": "email",
+     "type": "string"
+    },
+    {
+     "name": "description",
+     "type": "string"
+    },
+    {
+     "name": "checkin_time",
+     "type": "string"
+    },
+    {
+     "name": "checkout_time",
+     "type": "string"
+    },
+    {
+     "name": "access_method",
+     "type": "string"
+    },
+    {
+     "name": "marketplace_listed",
+     "type": "boolean",
+     "default": false
+    },
+    {
+     "name": "onboarding_complete",
+     "type": "boolean",
+     "default": false
+    },
+    {
+     "name": "updated_at",
+     "type": "datetime"
+    }
+   ],
+   "permission": "740"
+  },
+  {
+   "name": "onboarding_progress",
+   "description": "Save-and-resume progress for the hotel onboarding wizard.",
+   "columns": [
+    {
+     "name": "step",
+     "type": "number",
+     "required": true
+    },
+    {
+     "name": "status",
+     "type": "string",
+     "default": "in_progress"
+    },
+    {
+     "name": "updated_at",
+     "type": "datetime"
+    }
+   ],
+   "permission": "740"
+  },
+  {
+   "name": "hotel_services",
+   "description": "Configured hotel services offered to guests.",
+   "columns": [
+    {
+     "name": "service_key",
+     "type": "string",
+     "required": true
+    },
+    {
+     "name": "service_name",
+     "type": "string"
+    },
+    {
+     "name": "enabled",
+     "type": "boolean",
+     "default": true
+    },
+    {
+     "name": "contact",
+     "type": "string"
+    },
+    {
+     "name": "notes",
+     "type": "string"
+    }
+   ],
+   "permission": "740"
+  },
+  {
+   "name": "promotions",
+   "description": "Discount campaigns and promotional rates.",
+   "columns": [
+    {
+     "name": "promo_name",
+     "type": "string",
+     "required": true
+    },
+    {
+     "name": "discount_type",
+     "type": "string"
+    },
+    {
+     "name": "discount_value",
+     "type": "number"
+    },
+    {
+     "name": "valid_from",
+     "type": "datetime"
+    },
+    {
+     "name": "valid_until",
+     "type": "datetime"
+    },
+    {
+     "name": "eligible_rooms",
+     "type": "string"
+    },
+    {
+     "name": "max_redemptions",
+     "type": "number"
+    },
+    {
+     "name": "active",
+     "type": "boolean",
+     "default": true
+    },
+    {
+     "name": "terms",
+     "type": "string"
+    }
+   ],
+   "permission": "740"
   }
  ]
 }

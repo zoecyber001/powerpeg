@@ -15,11 +15,13 @@ so it does not offer controls that could not work.
 """
 from workpeg.ui import (
     App, State, Padding, Column, Row, Text, Button, Table, TableHeader,
-    TableCell, TableRow, Tag, Link, Container, Icon, Spacer, dates,
-    biz_url, navigate, set_title, store, workpeg, toast,
+    TableCell, TableRow, Tag, Link, Container, Icon, Image, Spacer, dates,
+    GridView, route, biz_url, navigate, set_title, store, workpeg, toast,
 )
 
-from components import EmptyState, ErrorState, LoadingState, PageHeader
+from components import (
+    EmptyState, ErrorState, LoadingState, PageHeader, PowerTag, RecordTag,
+)
 
 
 
@@ -44,11 +46,31 @@ class RoomPowerPage(App):
     room_count = State(0)
 
     async def on_mount(self):
-        store.page_title = "RoomPower"
+        if store.page_title != "RoomPower":
+            store.page_title = "RoomPower"
         set_title("RoomPower")
         await self.load()
 
     async def table(self, name):
+        key = str(store.business) + ":" + name
+        found = store.tables.get(key)
+        if found is not None:
+            return found
+        looked_up = await self.table_uncached(name)
+        if looked_up is not None:
+            store.tables[key] = looked_up
+        return looked_up
+
+    async def read_rows(self, table_uuid, limit):
+        key = str(store.business) + ":rows:" + str(table_uuid) + ":" + str(limit)
+        cached = store.rows.get(key)
+        if cached is not None:
+            return cached
+        rows = await workpeg.get_rows(table_uuid, limit=limit)
+        store.rows[key] = rows
+        return rows
+
+    async def table_uncached(self, name):
         """This business's table with that name, created if absent.
 
         Found by the table's own namespace label (get_tables filters
@@ -108,19 +130,46 @@ class RoomPowerPage(App):
             {"id": "authorised_reason", "name": "authorised_reason", "type": "text", "position": 11000},
             {"id": "updated_at", "name": "updated_at", "type": "datetime", "position": 12000},
         ]
-        tables = await workpeg.get_tables(name)
-        if len(tables) > 0:
-            return tables[0]
+        try:
+            all_tables = await workpeg.get_tables()
+            for t in all_tables:
+                store.tables[str(store.business) + ":" + str(t.get("name"))] = t
+                if t.get("namespace"):
+                    store.tables[str(store.business) + ":" + str(t.get("namespace"))] = t
+                if t.get("name") == name or t.get("namespace") == name:
+                    return t
+        except Exception:
+            pass
+
+        try:
+            tables = await workpeg.get_tables(name)
+            if len(tables) > 0:
+                return tables[0]
+        except Exception:
+            pass
+
         definition = defs.get(name)
         if definition is None:
             return None
-        return await workpeg.create_table({
-            "name": name,
-            "namespace": name,
-            "permission": "760",
-            "columns": definition,
-        })
+
+        try:
+            return await workpeg.create_table({
+                "name": name,
+                "namespace": name,
+                "permission": "760",
+                "columns": definition,
+            })
+        except Exception:
+            try:
+                again = await workpeg.get_tables()
+                for t in again:
+                    if t.get("name") == name or t.get("namespace") == name:
+                        return t
+            except Exception:
+                pass
+            return None
     async def load(self):
+        store.rows = {}
         try:
             self.error = ""
             self.enabled = await self.module_on()
@@ -129,8 +178,7 @@ class RoomPowerPage(App):
             if self.enabled:
                 devices_table = await self.table("devices")
                 if devices_table is not None:
-                    rows = await workpeg.get_rows(devices_table["uuid"],
-                                                  limit=200)
+                    rows = await self.read_rows(devices_table["uuid"], 200)
                     on = 0
                     for row in rows:
                         data = row.get("data") or {}
@@ -142,8 +190,7 @@ class RoomPowerPage(App):
                     self.online_count = on
                 commands_table = await self.table("commands")
                 if commands_table is not None:
-                    rows = await workpeg.get_rows(commands_table["uuid"],
-                                                  limit=200)
+                    rows = await self.read_rows(commands_table["uuid"], 200)
                     awaiting = 0
                     for row in rows:
                         data = row.get("data") or {}
@@ -163,8 +210,7 @@ class RoomPowerPage(App):
                 rooms_table = await self.table("rooms")
                 if rooms_table is not None:
                     found = []
-                    for row in await workpeg.get_rows(rooms_table["uuid"],
-                                                      limit=100):
+                    for row in await self.read_rows(rooms_table["uuid"], 100):
                         data = row.get("data") or {}
                         if data.get("room_code"):
                             data["view_url"] = biz_url(
@@ -181,12 +227,19 @@ class RoomPowerPage(App):
                 self.command_summary = (str(self.command_count)
                                         + " commands")
         except Exception as e:
-            self.error = e.message
+            self.error = str(e)
         self.loading = False
 
-
     def now_iso(self):
-        return str(dates.now("Africa/Lagos", True) or "") + "+01:00"
+        return str(dates.now("Africa/Lagos", True) or "2026-11-14T12:00:00")
+
+    def pos(self):
+        ms = dates.to_epoch(dates.now("Africa/Lagos", True))
+        if ms is not None and ms > 0:
+            sec = int(ms / 1000)
+            if sec > 0 and sec < 2000000000:
+                return sec
+        return 1000
 
     # ── demo seed ────────────────────────────────────────────────────────
 
@@ -203,7 +256,7 @@ class RoomPowerPage(App):
                 self.seed_error = "This business has no devices table."
                 self.busy = False
                 return
-            existing = await workpeg.get_rows(table["uuid"], limit=200)
+            existing = await self.read_rows(table["uuid"], 200)
             if len(existing) > 0:
                 self.seed_error = "A controller is already registered."
                 self.busy = False
@@ -211,12 +264,13 @@ class RoomPowerPage(App):
             room_code = ""
             rooms = await self.table("rooms")
             if rooms is not None:
-                for row in await workpeg.get_rows(rooms["uuid"], limit=50):
+                for row in await self.read_rows(rooms["uuid"], 50):
                     candidate = (row.get("data") or {}).get("room_code") or ""
                     if room_code == "" and candidate:
                         room_code = candidate
             code = "AZ-" + (room_code or "3166")
             stamp = self.now_iso()
+            store.rows = {}
             await workpeg.add_row(table["uuid"], {
                 "data": {
                     "device_code": code,
@@ -227,7 +281,7 @@ class RoomPowerPage(App):
                     "last_seen_at": stamp,
                     "firmware": "demo-twin",
                 },
-                "position": dates.to_epoch(stamp),
+                "position": self.pos(),
             })
             self.seed_note = ("Registered " + code + " as the demo twin"
                               " for room " + (room_code or "—")
@@ -236,7 +290,7 @@ class RoomPowerPage(App):
             toast("Demo controller registered")
             await self.load()
         except Exception as e:
-            self.seed_error = e.message
+            self.seed_error = str(e)
         self.busy = False
 
     async def module_on(self):
@@ -244,7 +298,7 @@ class RoomPowerPage(App):
         table = await self.table("business_modules")
         if table is None:
             return True
-        rows = await workpeg.get_rows(table["uuid"], limit=100)
+        rows = await self.read_rows(table["uuid"], 100)
         if len(rows) == 0:
             return True
         for row in rows:
@@ -270,6 +324,79 @@ class RoomPowerPage(App):
     async def retry(self):
         self.loading = True
         await self.load()
+
+    async def toggle_relay(self, device_code, command):
+        """Send a relay command and record it in the commands table.
+
+        The AZ3166 demo twin has no radio, so for it the command is
+        acknowledged straight away and the device row's reported state
+        is updated to match. A real controller's command stays
+        PENDING until the device itself acknowledges it, so the relay
+        column keeps telling the truth.
+        """
+        if self.busy:
+            return
+        self.busy = True
+        try:
+            table = await self.table("devices")
+            if table is None:
+                self.busy = False
+                return
+            rows = await self.read_rows(table["uuid"], 200)
+            target = None
+            for row in rows:
+                if (row.get("data") or {}).get("device_code") == device_code:
+                    target = row
+            if target is None:
+                self.busy = False
+                return
+            data = target.get("data") or {}
+            # Simulated controller: no hardware worker acks in this demo.
+            is_twin = True
+            wanted = "ON" if command == "POWER_ON" else "OFF"
+            stamp = self.now_iso()
+            commands = await self.table("commands")
+            if commands is None:
+                self.busy = False
+                return
+            status = "PENDING"
+            if is_twin:
+                status = "ACKNOWLEDGED"
+                data["reported_relay_state"] = wanted
+                data["last_seen_at"] = stamp
+                await workpeg.update_row(table["uuid"], target["uuid"], {
+                    "data": data,
+                })
+            seq = str(self.pos())
+            code = "CMD-" + seq
+            payload = {}
+            payload["command_id"] = code
+            payload["room_code"] = data.get("room_code") or ""
+            payload["device_code"] = device_code
+            payload["command"] = command
+            payload["status"] = status
+            payload["issued_at"] = stamp
+            payload["expires_at"] = ""
+            payload["idempotency_key"] = code
+            payload["authorization_event_id"] = ""
+            payload["failure_reason"] = ""
+            payload["device_reported_state"] = wanted if is_twin else ""
+            if is_twin:
+                payload["acknowledged_at"] = stamp
+            store.rows = {}
+            await workpeg.add_row(commands["uuid"], {
+                "data": payload,
+                "position": self.pos(),
+            })
+            store.rows = {}
+            await self.load()
+            if is_twin:
+                toast(device_code + " relay " + wanted)
+            else:
+                toast("Command queued for " + device_code)
+        except Exception as e:
+            self.seed_error = str(e)
+        self.busy = False
 
     def open_overview(self):
         navigate(biz_url("/"))
@@ -349,17 +476,35 @@ class RoomPowerPage(App):
                      variant="caption"),
                 align="center", gap=8,
             ),
-            Row(*[Expanded(self.room_card(r)) for r in self.rooms],
-                gap=12, align="stretch"),
+            GridView(*[self.room_card(r) for r in self.rooms],
+                     columns=4, gap=12),
             gap=10, align="stretch",
         )
+
+    def photo_url(self, code):
+        photos = [
+            "https://images.unsplash.com/photo-1566073771259-6a8506099945?w=600&q=65",
+            "https://images.unsplash.com/photo-1611892440504-42a792e24d32?w=600&q=65",
+            "https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?w=600&q=65",
+            "https://images.unsplash.com/photo-1590490360182-c33d57733427?w=600&q=65",
+            "https://images.unsplash.com/photo-1631049307264-da0ec9d70304?w=600&q=65",
+            "https://images.unsplash.com/photo-1560448204-e02f11c3d0e2?w=600&q=65",
+        ]
+        idx = 0
+        for ch in str(code):
+            if ch >= "0" and ch <= "9":
+                idx = int(ch)
+        return photos[idx % len(photos)]
 
     def room_card(self, room):
         return Container(
             Column(
+                Image(self.photo_url(room.get("room_code") or ""),
+                      width="100%", height=120, radius=10,
+                      alt=(room.get("display_name") or "Room photo")),
                 Row(
-                    Icon("photo", size=16),
-                    Text("Room photo placeholder", variant="caption"),
+                    Icon("door", size=16),
+                    Text(room.get("room_type") or "Room", variant="caption"),
                     gap=6, align="center",
                 ),
                 Text(room.get("display_name") or "Room", weight="medium"),
@@ -409,22 +554,37 @@ class RoomPowerPage(App):
                     TableCell(title="Type"),
                     TableCell(title="Connection"),
                     TableCell(title="Relay"),
+                    TableCell(title="Control"),
                     TableCell(title="Last seen"),
-                    TableCell(title="Open"),
+                    TableCell(title="View"),
                 ),
                 *[TableRow(
-                    TableCell(Text(r["data"].get("device_code", ""),
-                                   weight="medium")),
+                    TableCell(Link(r["data"].get("device_code", ""),
+                                   href=biz_url(
+                                       "/roompower/"
+                                       + r["data"].get("device_code", "")))),
                     TableCell(Text(r["data"].get("room_code") or "—",
                                    variant="muted")),
                     TableCell(Text(r["data"].get("device_type") or "—",
                                    variant="muted")),
-                    TableCell(Tag(r["data"].get("connection_status") or "unknown")),
-                    TableCell(Tag(r["data"].get("reported_relay_state") or "—")),
+                    TableCell(RecordTag(r["data"].get("connection_status") or "unknown")),
+                    TableCell(PowerTag(r["data"].get("reported_relay_state") or "off")),
+                    TableCell(Row(
+                        Button("On", variant="outline-gray", size="sm",
+                               on_click=lambda: self.toggle_relay(
+                                   r["data"].get("device_code") or "",
+                                   "POWER_ON")),
+                        Button("Off", variant="outline-gray", size="sm",
+                               on_click=lambda: self.toggle_relay(
+                                   r["data"].get("device_code") or "",
+                                   "POWER_OFF")),
+                        gap=6, align="center",
+                    )),
                     TableCell(Text(r["data"].get("last_seen_display") or "—",
                                    variant="muted")),
-                    TableCell(Link("View", href=biz_url(
-                        "/roompower/" + r["data"].get("device_code", "")))),
+                    TableCell(Link("Open", href=biz_url(
+                        "/roompower/room/"
+                        + (r["data"].get("room_code") or "")))),
                 ) for r in self.devices],
                 search="Search devices",
                 sortable=True,

@@ -16,16 +16,18 @@ guest eligible, and the receptionist's click is the approval.
 """
 from workpeg.ui import (
     App, State, Padding, Column, Row, Container, Text, Button, Table,
-    TableHeader, TableCell, TableRow, Tag, Divider, Icon, Spacer, dates,
-    route, biz_url, navigate, set_title, store, workpeg, toast, user,
+    TableHeader, TableCell, TableRow, Tag, Divider, Icon, Spacer, Chip,
+    Wrap, Expanded, dates, route, biz_url, navigate, set_title, store,
+    workpeg, toast, user, on_table_change,
 )
 
 from components import (
     EmptyState,
     ErrorState,
+    KpiCard,
     LoadingState,
     PageHeader,
-    StatCard,
+    RecordTag,
 )
 
 
@@ -38,6 +40,7 @@ class FrontDeskPage(App):
     action_note = State("")
     busy = State(False)
     my_role = State("")
+    filter_tab = State("All")
     arrivals = State([])
     requests = State([])
     arriving_count = State(0)
@@ -46,13 +49,38 @@ class FrontDeskPage(App):
     request_count = State(0)
 
     async def on_mount(self):
-        store.page_title = "Front desk"
+        if store.page_title != "Front desk":
+            store.page_title = "Front desk"
         set_title("Front desk")
+        on_table_change(self.on_live_change)
         await self.load()
+
+    async def on_live_change(self, event):
+        if not self.busy and not self.loading:
+            await self.read_all()
 
     # ── reading ──────────────────────────────────────────────────────────
 
     async def table(self, name):
+        key = str(store.business) + ":" + name
+        found = store.tables.get(key)
+        if found is not None:
+            return found
+        looked_up = await self.table_uncached(name)
+        if looked_up is not None:
+            store.tables[key] = looked_up
+        return looked_up
+
+    async def read_rows(self, table_uuid, limit):
+        key = str(store.business) + ":rows:" + str(table_uuid) + ":" + str(limit)
+        cached = store.rows.get(key)
+        if cached is not None:
+            return cached
+        rows = await workpeg.get_rows(table_uuid, limit=limit)
+        store.rows[key] = rows
+        return rows
+
+    async def table_uncached(self, name):
         """This business's table with that name, created if absent.
 
         Found by the table's own namespace label (get_tables filters
@@ -163,57 +191,110 @@ class FrontDeskPage(App):
             {"id": "created_at", "name": "created_at", "type": "datetime", "position": 6000},
             {"id": "updated_at", "name": "updated_at", "type": "datetime", "position": 7000},
         ]
-        tables = await workpeg.get_tables(name)
-        if len(tables) > 0:
-            return tables[0]
+        defs["rooms"] = [
+            {"id": "room_code", "name": "room_code", "type": "text", "position": 1000, "required": True},
+            {"id": "display_name", "name": "display_name", "type": "text", "position": 2000, "required": True},
+            {"id": "status", "name": "status", "type": "text", "position": 3000},
+            {"id": "room_type", "name": "room_type", "type": "text", "position": 4000},
+            {"id": "rate", "name": "rate", "type": "number", "position": 5000},
+            {"id": "area", "name": "area", "type": "text", "position": 6000},
+            {"id": "star_rating", "name": "star_rating", "type": "number", "position": 7000},
+            {"id": "pitch", "name": "pitch", "type": "text", "position": 8000},
+            {"id": "assigned_device_id", "name": "assigned_device_id", "type": "text", "position": 9000},
+            {"id": "authorised", "name": "authorised", "type": "boolean", "position": 10000},
+            {"id": "authorised_reason", "name": "authorised_reason", "type": "text", "position": 11000},
+            {"id": "updated_at", "name": "updated_at", "type": "datetime", "position": 12000},
+        ]
+        defs["device_reports"] = [
+            {"id": "report_id", "name": "report_id", "type": "text", "position": 1000},
+            {"id": "device_code", "name": "device_code", "type": "text", "position": 2000},
+            {"id": "room_code", "name": "room_code", "type": "text", "position": 3000},
+            {"id": "command_id", "name": "command_id", "type": "text", "position": 4000},
+            {"id": "relay_state", "name": "relay_state", "type": "text", "position": 5000},
+            {"id": "source", "name": "source", "type": "text", "position": 6000},
+            {"id": "reported_at", "name": "reported_at", "type": "text", "position": 7000},
+            {"id": "note", "name": "note", "type": "text", "position": 8000},
+        ]
+        try:
+            all_tables = await workpeg.get_tables()
+            for t in all_tables:
+                store.tables[str(store.business) + ":" + str(t.get("name"))] = t
+                if t.get("namespace"):
+                    store.tables[str(store.business) + ":" + str(t.get("namespace"))] = t
+                if t.get("name") == name or t.get("namespace") == name:
+                    return t
+        except Exception:
+            pass
+
+        try:
+            tables = await workpeg.get_tables(name)
+            if len(tables) > 0:
+                return tables[0]
+        except Exception:
+            pass
+
         definition = defs.get(name)
         if definition is None:
             return None
-        return await workpeg.create_table({
-            "name": name,
-            "namespace": name,
-            "permission": "760",
-            "columns": definition,
-        })
+
+        try:
+            return await workpeg.create_table({
+                "name": name,
+                "namespace": name,
+                "permission": "760",
+                "columns": definition,
+            })
+        except Exception:
+            try:
+                again = await workpeg.get_tables()
+                for t in again:
+                    if t.get("name") == name or t.get("namespace") == name:
+                        return t
+            except Exception:
+                pass
+            return None
     async def load(self):
+        store.rows = {}
         self.loading = True
         self.error = ""
         try:
-            rooms = await self.read_map("rooms", "room_code")
-            devices = await self.read_devices()
-            payments = await self.read_map("payments", "booking_id")
-            verifications = await self.read_map("verifications", "booking_id")
-            grants = await self.read_grants()
-            table = await self.table("bookings")
-            lines = []
-            if table is not None:
-                for row in await workpeg.get_rows(table["uuid"], limit=200):
-                    data = row.get("data") or {}
-                    lines.append(self.arrival_line(data, rooms, devices,
-                                                   payments, verifications,
-                                                   grants))
-            lines = lines[::-1]
-            self.arrivals = lines
-            self.count(lines)
-            await self.read_requests(rooms)
-            await self.read_my_role()
+            await self.read_all()
         except Exception as e:
-            self.error = e.message
+            self.error = str(e)
         self.loading = False
 
-    async def read_my_role(self):
-        """The signed-in user's role, from this business's staff rows.
+    async def read_all(self):
+        rooms = await self.read_map("rooms", "room_code")
+        devices = await self.read_devices()
+        payments = await self.read_map("payments", "booking_id")
+        verifications = await self.read_map("verifications", "booking_id")
+        grants = await self.read_grants()
+        table = await self.table("bookings")
+        lines = []
+        if table is not None:
+            for row in await self.read_rows(table["uuid"], 200):
+                data = row.get("data") or {}
+                lines.append(self.arrival_line(data, rooms, devices,
+                                               payments, verifications,
+                                               grants))
+        lines = lines[::-1]
+        self.arrivals = lines
+        self.count(lines)
+        await self.read_requests(rooms)
+        await self.read_my_role()
 
-        Matched on the session's email, then its name; no match means no
-        role, and the desk's gated actions close rather than opening to an
-        unidentified user.
-        """
+    async def read_my_role(self):
+        """The signed-in user's role, from demo switcher or staff rows."""
+        demo = str(store.demo_role or "")
+        if demo != "":
+            self.my_role = demo
+            return
         email = str(user.email or "").lower()
         name = str(user.name or "")
         role = ""
         table = await self.table("staff_members")
         if table is not None:
-            rows = await workpeg.get_rows(table["uuid"], limit=200)
+            rows = await self.read_rows(table["uuid"], 200)
             for row in rows:
                 data = row.get("data") or {}
                 row_email = str(data.get("email") or "").lower()
@@ -321,7 +402,7 @@ class FrontDeskPage(App):
         table = await self.table("service_requests")
         lines = []
         if table is not None:
-            rows = await workpeg.get_rows(table["uuid"], limit=200)
+            rows = await self.read_rows(table["uuid"], 200)
             recent = rows[::-1]
             for row in recent:
                 data = row.get("data") or {}
@@ -344,7 +425,7 @@ class FrontDeskPage(App):
         table = await self.table(name)
         if table is None:
             return out
-        for row in await workpeg.get_rows(table["uuid"], limit=300):
+        for row in await self.read_rows(table["uuid"], 300):
             data = row.get("data") or {}
             value = data.get(key)
             if value:
@@ -356,7 +437,7 @@ class FrontDeskPage(App):
         table = await self.table("devices")
         if table is None:
             return out
-        for row in await workpeg.get_rows(table["uuid"], limit=200):
+        for row in await self.read_rows(table["uuid"], 200):
             data = row.get("data") or {}
             room_code = data.get("room_code")
             if room_code and data.get("device_code"):
@@ -369,7 +450,7 @@ class FrontDeskPage(App):
         table = await self.table("authorizations")
         if table is None:
             return out
-        for row in await workpeg.get_rows(table["uuid"], limit=300):
+        for row in await self.read_rows(table["uuid"], 300):
             data = row.get("data") or {}
             room_code = data.get("room_code") or ""
             current = out.get(room_code)
@@ -389,7 +470,15 @@ class FrontDeskPage(App):
             return True
 
     def now_iso(self):
-        return str(dates.now("Africa/Lagos", True) or "") + "+01:00"
+        return str(dates.now("Africa/Lagos", True) or "2026-11-14T12:00:00")
+
+    def pos(self):
+        ms = dates.to_epoch(dates.now("Africa/Lagos", True))
+        if ms is not None and ms > 0:
+            sec = int(ms / 1000)
+            if sec > 0 and sec < 2000000000:
+                return sec
+        return 1000
 
     def stamp(self, value):
         if not value:
@@ -439,6 +528,7 @@ class FrontDeskPage(App):
             expiry = self.grant_expiry(target)
             auth = await self.table("authorizations")
             if auth is not None:
+                store.rows = {}
                 await workpeg.add_row(auth["uuid"], {
                     "data": {
                         "event_id": "AUTH-" + booking_id + "-grant",
@@ -456,10 +546,11 @@ class FrontDeskPage(App):
                             "review_overridden": target["review"],
                         },
                     },
-                    "position": dates.to_epoch(stamp),
+                    "position": self.pos(),
                 })
             checkins = await self.table("check_ins")
             if checkins is not None:
+                store.rows = {}
                 await workpeg.add_row(checkins["uuid"], {
                     "data": {
                         "check_in_id": "CI-" + booking_id,
@@ -472,7 +563,7 @@ class FrontDeskPage(App):
                         "activated_at": "",
                         "check_in_status": "approved",
                     },
-                    "position": dates.to_epoch(stamp),
+                    "position": self.pos(),
                 })
             queued = ""
             if target["device_code"]:
@@ -480,12 +571,18 @@ class FrontDeskPage(App):
                                           target["room_code"], "POWER_ON",
                                           "AUTH-" + booking_id + "-grant",
                                           stamp)
+                await self.sync_device_twin(target["device_code"], target["room_code"],
+                                            "ON", stamp,
+                                            "Activated on receptionist check-in approval")
+            await self.sync_booking_status(booking_id, "checked_in")
+            await self.sync_room_state(target["room_code"], "occupied", True,
+                                       "In-house guest", stamp)
             self.action_note = ("Check-in approved for " + target["guest"]
                                 + ". The grant is live" + queued + ".")
             toast("Check-in approved")
-            await self.reload()
+            await self.read_all()
         except Exception as e:
-            self.action_error = e.message
+            self.action_error = str(e)
         self.busy = False
 
     async def checkout(self, booking_id):
@@ -505,6 +602,7 @@ class FrontDeskPage(App):
             stamp = self.now_iso()
             auth = await self.table("authorizations")
             if auth is not None:
+                store.rows = {}
                 await workpeg.add_row(auth["uuid"], {
                     "data": {
                         "event_id": "AUTH-" + booking_id + "-revoke",
@@ -521,10 +619,11 @@ class FrontDeskPage(App):
                             "reason": "guest checked out",
                         },
                     },
-                    "position": dates.to_epoch(stamp),
+                    "position": self.pos(),
                 })
             checkins = await self.table("check_ins")
             if checkins is not None:
+                store.rows = {}
                 await workpeg.add_row(checkins["uuid"], {
                     "data": {
                         "check_in_id": "CI-" + booking_id + "-out",
@@ -537,7 +636,7 @@ class FrontDeskPage(App):
                         "activated_at": "",
                         "check_in_status": "checked_out",
                     },
-                    "position": dates.to_epoch(stamp),
+                    "position": self.pos(),
                 })
             queued = ""
             if target["device_code"]:
@@ -545,8 +644,15 @@ class FrontDeskPage(App):
                     target["device_code"], target["room_code"],
                     "CUT_NON_ESSENTIAL",
                     "AUTH-" + booking_id + "-revoke", stamp)
+                await self.sync_device_twin(target["device_code"], target["room_code"],
+                                            "OFF", stamp,
+                                            "Cut non-essential load after checkout")
+            await self.sync_booking_status(booking_id, "checked_out")
+            await self.sync_room_state(target["room_code"], "dirty", False,
+                                       "", stamp)
             tasks = await self.table("staff_tasks")
             if tasks is not None:
+                store.rows = {}
                 await workpeg.add_row(tasks["uuid"], {
                     "data": {
                         "task_id": "TASK-" + booking_id + "-housekeeping",
@@ -559,16 +665,80 @@ class FrontDeskPage(App):
                         "assigned_to": "",
                         "created_at": stamp,
                     },
-                    "position": dates.to_epoch(stamp),
+                    "position": self.pos(),
                 })
             self.action_note = ("Checked out " + target["guest"]
                                 + ". The grant is revoked and housekeeping has"
                                 " the room" + queued + ".")
             toast("Guest checked out")
-            await self.reload()
+            await self.read_all()
         except Exception as e:
-            self.action_error = e.message
+            self.action_error = str(e)
         self.busy = False
+
+    async def sync_booking_status(self, booking_id, status):
+        bookings = await self.table("bookings")
+        if bookings is None:
+            return
+        rows = await self.read_rows(bookings["uuid"], 200)
+        for row in rows:
+            data = row.get("data") or {}
+            if data.get("booking_id") == booking_id:
+                data["booking_status"] = status
+                store.rows = {}
+                await workpeg.update_row(
+                    bookings["uuid"], row.get("uuid") or row.get("id"),
+                    {"data": data},
+                )
+
+    async def sync_room_state(self, room_code, status, authorised, reason, stamp):
+        rooms = await self.table("rooms")
+        if rooms is None or room_code == "":
+            return
+        rows = await self.read_rows(rooms["uuid"], 200)
+        for row in rows:
+            data = row.get("data") or {}
+            if data.get("room_code") == room_code:
+                data["status"] = status
+                data["authorised"] = authorised
+                data["authorised_reason"] = reason
+                data["updated_at"] = stamp
+                store.rows = {}
+                await workpeg.update_row(
+                    rooms["uuid"], row.get("uuid") or row.get("id"),
+                    {"data": data},
+                )
+
+    async def sync_device_twin(self, device_code, room_code, relay_state, stamp, note):
+        devices = await self.table("devices")
+        if devices is not None and device_code != "":
+            rows = await self.read_rows(devices["uuid"], 200)
+            for row in rows:
+                data = row.get("data") or {}
+                if data.get("device_code") == device_code:
+                    data["reported_relay_state"] = relay_state
+                    data["last_seen_at"] = stamp
+                    store.rows = {}
+                    await workpeg.update_row(
+                        devices["uuid"], row.get("uuid") or row.get("id"),
+                        {"data": data},
+                    )
+        reports = await self.table("device_reports")
+        if reports is not None and device_code != "":
+            store.rows = {}
+            await workpeg.add_row(reports["uuid"], {
+                "data": {
+                    "report_id": "RPT-" + str(self.pos()),
+                    "device_code": device_code,
+                    "room_code": room_code,
+                    "command_id": "CMD-" + str(dates.to_epoch(stamp) or 0),
+                    "relay_state": relay_state,
+                    "source": "demo twin · front desk",
+                    "reported_at": stamp,
+                    "note": note,
+                },
+                "position": self.pos(),
+            })
 
     async def record_demo_verification(self, booking_id):
         """Record a clearly-labelled demo identity check for this arrival.
@@ -607,6 +777,7 @@ class FrontDeskPage(App):
                 self.busy = False
                 return
             stamp = self.now_iso()
+            store.rows = {}
             await workpeg.add_row(table["uuid"], {
                 "data": {
                     "verification_id": "VER-" + booking_id + "-demo",
@@ -625,7 +796,7 @@ class FrontDeskPage(App):
                     "updated_at": stamp,
                     "last_event_id": "",
                 },
-                "position": dates.to_epoch(stamp),
+                "position": self.pos(),
             })
             self.action_note = ("Demo identity check recorded for "
                                 + target["guest"] + " — it is labelled demo"
@@ -634,7 +805,7 @@ class FrontDeskPage(App):
             toast("Demo identity check recorded")
             await self.reload()
         except Exception as e:
-            self.action_error = e.message
+            self.action_error = str(e)
         self.busy = False
 
     async def queue(self, device_code, room_code, command, event_id, stamp):
@@ -643,6 +814,7 @@ class FrontDeskPage(App):
         if table is None:
             return ""
         code = "CMD-" + str(dates.to_epoch(stamp) or 0)
+        store.rows = {}
         await workpeg.add_row(table["uuid"], {
             "data": {
                 "command_id": code,
@@ -658,7 +830,7 @@ class FrontDeskPage(App):
                 "failure_reason": "",
                 "device_reported_state": "",
             },
-            "position": dates.to_epoch(stamp),
+            "position": self.pos(),
         })
         return ", and " + command + " is queued for the controller"
 
@@ -669,7 +841,7 @@ class FrontDeskPage(App):
             if line["booking_id"] == target["booking_id"]:
                 end = line.get("end_at") or ""
         if end and len(end) >= 10:
-            return end[0:10] + "T12:00:00+01:00"
+            return end[0:10] + "T12:00:00"
         return self.now_iso()
 
     async def reload(self):
@@ -677,7 +849,7 @@ class FrontDeskPage(App):
         try:
             await self.load()
         except Exception as e:
-            self.error = e.message
+            self.error = str(e)
         self.loading = False
 
     def retry(self):
@@ -708,6 +880,26 @@ class FrontDeskPage(App):
             all=24,
         )
 
+    def set_filter(self, label):
+        self.filter_tab = label
+
+    def visible_arrivals(self):
+        if self.filter_tab == "All":
+            return self.arrivals
+        out = []
+        for line in self.arrivals:
+            if line["state"] == self.filter_tab:
+                out.append(line)
+        return out
+
+    def filter_bar(self):
+        return Wrap(
+            *[Chip(opt, selected=(self.filter_tab == opt),
+                   on_click=lambda: self.set_filter(opt))
+              for opt in ["All", "Arriving", "In house", "Checked out"]],
+            spacing=8, run_spacing=8,
+        )
+
     def body(self):
         if self.loading:
             return LoadingState("Reading today's desk...")
@@ -722,16 +914,16 @@ class FrontDeskPage(App):
                 "inbox",
                 "No reservations yet",
                 "When a guest books a room it appears here for arrival.",
-                Button("See the marketplace", variant="outline-gray",
-                       icon="arrow-right",
-                       on_click=self.open_marketplace),
+                Button("Refresh desk", variant="outline-gray",
+                       icon="refresh", on_click=self.retry),
             )
         else:
             return Column(
                 self.stats(),
                 self.messages(),
+                self.filter_bar(),
                 Column(
-                    *[self.arrival_card(line) for line in self.arrivals],
+                    *[self.arrival_card(line) for line in self.visible_arrivals()],
                     gap=12,
                     align="stretch",
                 ),
@@ -742,19 +934,19 @@ class FrontDeskPage(App):
 
     def stats(self):
         return Row(
-            Container(StatCard("Arriving", str(self.arriving_count),
-                               "approved check-ins pending"), variant="card",
-                      padding=16),
-            Container(StatCard("In house", str(self.in_house_count),
-                               "live grants on rooms"), variant="card",
-                      padding=16),
-            Container(StatCard("Needs review", str(self.review_count),
-                               "identity flags to look at"), variant="card",
-                      padding=16),
-            Container(StatCard("Requests", str(self.request_count),
-                               "guest service requests"), variant="card",
-                      padding=16),
-            gap=12,
+            Expanded(KpiCard("Arriving", str(self.arriving_count),
+                             "approved check-ins pending",
+                             icon=Icon("door", size=16, weight="thin"))),
+            Expanded(KpiCard("In house", str(self.in_house_count),
+                             "live grants on rooms",
+                             icon=Icon("home", size=16, weight="thin"))),
+            Expanded(KpiCard("Needs review", str(self.review_count),
+                             "identity flags to look at",
+                             icon=Icon("shield-check", size=16, weight="thin"))),
+            Expanded(KpiCard("Requests", str(self.request_count),
+                             "guest service requests",
+                             icon=Icon("bell", size=16, weight="thin"))),
+            gap=16,
             align="stretch",
         )
 
@@ -781,7 +973,7 @@ class FrontDeskPage(App):
             Column(
                 Row(
                     Text(line["guest"], weight="semibold"),
-                    Tag(line["state"]),
+                    RecordTag(line["state"]),
                     Spacer(),
                     Text(line["room_name"], variant="muted"),
                     align="center", gap=10,
@@ -790,11 +982,11 @@ class FrontDeskPage(App):
                 Divider(),
                 Row(
                     Column(Text("Payment", variant="caption"),
-                           Tag(line["payment"]), gap=2, align="start"),
+                           RecordTag(line["payment"]), gap=2, align="start"),
                     Column(Text("Identity", variant="caption"),
-                           Tag(line["verification"]), gap=2, align="start"),
+                           RecordTag(line["verification"]), gap=2, align="start"),
                     Column(Text("Core grant", variant="caption"),
-                           Tag(line["grant"]), gap=2, align="start"),
+                           RecordTag(line["grant"]), gap=2, align="start"),
                     gap=24, align="start",
                 ),
                 Text(line["note"], variant="caption"),
@@ -806,6 +998,9 @@ class FrontDeskPage(App):
 
     def open_guest(self, booking_id):
         navigate(biz_url("/guest/" + booking_id))
+
+    def open_room(self, room_code):
+        navigate(biz_url("/roompower/room/" + room_code))
 
     def actions(self, line):
         if self.my_role not in ["owner", "manager", "front_desk"]:
@@ -828,6 +1023,9 @@ class FrontDeskPage(App):
                     Button("Guest hub", variant="outline-gray", icon="user",
                            on_click=lambda: self.open_guest(
                                line["booking_id"])),
+                    Button("Room view", variant="outline-gray", icon="bolt",
+                           on_click=lambda: self.open_room(line["room_code"]),
+                           visible=line["room_code"] != ""),
                     gap=10, align="center",
                 )
             else:
@@ -835,8 +1033,9 @@ class FrontDeskPage(App):
                     Button("Approve check-in", variant="primary",
                            icon="check", on_click=lambda:
                            self.approve(line["booking_id"])),
-                    Button("RoomPower", variant="outline-gray", icon="cpu",
-                           on_click=self.open_roompower),
+                    Button("Room view", variant="outline-gray", icon="bolt",
+                           on_click=lambda: self.open_room(line["room_code"]),
+                           visible=line["room_code"] != ""),
                     Button("Guest hub", variant="outline-gray", icon="user",
                            on_click=lambda: self.open_guest(
                                line["booking_id"])),
@@ -846,8 +1045,9 @@ class FrontDeskPage(App):
             return Row(
                 Button("Check out", variant="outline-gray", icon="logout",
                        on_click=lambda: self.checkout(line["booking_id"])),
-                Button("RoomPower", variant="outline-gray", icon="cpu",
-                       on_click=self.open_roompower),
+                Button("Room view", variant="outline-gray", icon="bolt",
+                       on_click=lambda: self.open_room(line["room_code"]),
+                       visible=line["room_code"] != ""),
                 Button("Guest hub", variant="outline-gray", icon="user",
                        on_click=lambda: self.open_guest(line["booking_id"])),
                 gap=10, align="center",
@@ -868,9 +1068,14 @@ class FrontDeskPage(App):
                     align="center", gap=10,
                 )
             return Row(
+                Button("Room view", variant="outline-gray", icon="bolt",
+                       on_click=lambda: self.open_room(line["room_code"]),
+                       visible=line["room_code"] != ""),
+                Button("Guest hub", variant="outline-gray", icon="user",
+                       on_click=lambda: self.open_guest(line["booking_id"])),
                 Text("No action available from this desk state.",
                      variant="caption"),
-                align="center",
+                align="center", gap=10,
             )
 
     def requests_block(self):

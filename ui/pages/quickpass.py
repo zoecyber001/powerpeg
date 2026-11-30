@@ -11,11 +11,13 @@ other. The session link opens the hosted verification page for that guest.
 """
 from workpeg.ui import (
     App, State, Padding, Column, Row, Container, Text, Button, Table,
-    TableHeader, TableCell, TableRow, Tag, Link, Spacer, biz_url, navigate,
-    set_title, store, workpeg,
+    TableHeader, TableCell, TableRow, Tag, Link, Spacer, Icon, Expanded,
+    biz_url, navigate, set_title, store, workpeg,
 )
 
-from components import EmptyState, ErrorState, LoadingState, PageHeader, StatCard
+from components import (
+    EmptyState, ErrorState, KpiCard, LoadingState, PageHeader, RecordTag,
+)
 
 
 
@@ -34,11 +36,31 @@ class QuickPassPage(App):
     check_in_count = State(0)
 
     async def on_mount(self):
-        store.page_title = "QuickPass"
+        if store.page_title != "QuickPass":
+            store.page_title = "QuickPass"
         set_title("QuickPass")
         await self.load()
 
     async def table(self, name):
+        key = str(store.business) + ":" + name
+        found = store.tables.get(key)
+        if found is not None:
+            return found
+        looked_up = await self.table_uncached(name)
+        if looked_up is not None:
+            store.tables[key] = looked_up
+        return looked_up
+
+    async def read_rows(self, table_uuid, limit):
+        key = str(store.business) + ":rows:" + str(table_uuid) + ":" + str(limit)
+        cached = store.rows.get(key)
+        if cached is not None:
+            return cached
+        rows = await workpeg.get_rows(table_uuid, limit=limit)
+        store.rows[key] = rows
+        return rows
+
+    async def table_uncached(self, name):
         """This business's table with that name, created if absent.
 
         Found by the table's own namespace label (get_tables filters
@@ -87,28 +109,56 @@ class QuickPassPage(App):
             {"id": "updated_at", "name": "updated_at", "type": "datetime", "position": 13000},
             {"id": "last_event_id", "name": "last_event_id", "type": "text", "position": 14000},
         ]
-        tables = await workpeg.get_tables(name)
-        if len(tables) > 0:
-            return tables[0]
+        try:
+            all_tables = await workpeg.get_tables()
+            for t in all_tables:
+                store.tables[str(store.business) + ":" + str(t.get("name"))] = t
+                if t.get("namespace"):
+                    store.tables[str(store.business) + ":" + str(t.get("namespace"))] = t
+                if t.get("name") == name or t.get("namespace") == name:
+                    return t
+        except Exception:
+            pass
+
+        try:
+            tables = await workpeg.get_tables(name)
+            if len(tables) > 0:
+                return tables[0]
+        except Exception:
+            pass
+
         definition = defs.get(name)
         if definition is None:
             return None
-        return await workpeg.create_table({
-            "name": name,
-            "namespace": name,
-            "permission": "760",
-            "columns": definition,
-        })
+
+        try:
+            return await workpeg.create_table({
+                "name": name,
+                "namespace": name,
+                "permission": "760",
+                "columns": definition,
+            })
+        except Exception:
+            try:
+                again = await workpeg.get_tables()
+                for t in again:
+                    if t.get("name") == name or t.get("namespace") == name:
+                        return t
+            except Exception:
+                pass
+            return None
+
     async def load(self):
+        store.rows = {}
         self.loading = True
         self.error = ""
         try:
             self.enabled = await self.module_on()
             if self.enabled:
-                self.read_sessions()
-                self.read_check_ins()
+                await self.read_sessions()
+                await self.read_check_ins()
         except Exception as e:
-            self.error = e.message
+            self.error = str(e)
         self.loading = False
 
     async def read_sessions(self):
@@ -119,7 +169,7 @@ class QuickPassPage(App):
         pending = 0
         table = await self.table("verifications")
         if table is not None:
-            rows = await workpeg.get_rows(table["uuid"], limit=300)
+            rows = await self.read_rows(table["uuid"], 300)
             for row in rows[::-1]:
                 data = row.get("data") or {}
                 status = (data.get("status") or "pending").lower()
@@ -150,7 +200,7 @@ class QuickPassPage(App):
         lines = []
         table = await self.table("check_ins")
         if table is not None:
-            rows = await workpeg.get_rows(table["uuid"], limit=200)
+            rows = await self.read_rows(table["uuid"], 200)
             for row in rows[::-1]:
                 data = row.get("data") or {}
                 lines.append({
@@ -168,7 +218,7 @@ class QuickPassPage(App):
         table = await self.table("business_modules")
         if table is None:
             return True
-        rows = await workpeg.get_rows(table["uuid"], limit=100)
+        rows = await self.read_rows(table["uuid"], 100)
         if len(rows) == 0:
             return True
         for row in rows:
@@ -244,19 +294,19 @@ class QuickPassPage(App):
         else:
             return Column(
                 Row(
-                    Container(StatCard("Sessions", str(len(self.sessions)),
-                                       "identity checks requested"),
-                              variant="card", padding=16),
-                    Container(StatCard("Verified", str(self.verified_count),
-                                       "eligible for check-in"),
-                              variant="card", padding=16),
-                    Container(StatCard("Needs review", str(self.review_count),
-                                       "flagged by the provider"),
-                              variant="card", padding=16),
-                    Container(StatCard("Pending", str(self.pending_count),
-                                       "guest has not finished"),
-                              variant="card", padding=16),
-                    gap=12, align="stretch",
+                    Expanded(KpiCard("Sessions", str(len(self.sessions)),
+                                     "identity checks requested",
+                                     icon=Icon("shield-check", size=16, weight="thin"))),
+                    Expanded(KpiCard("Verified", str(self.verified_count),
+                                     "eligible for check-in",
+                                     icon=Icon("circle-check", size=16, weight="thin"))),
+                    Expanded(KpiCard("Needs review", str(self.review_count),
+                                     "flagged by the provider",
+                                     icon=Icon("alert-triangle", size=16, weight="thin"))),
+                    Expanded(KpiCard("Pending", str(self.pending_count),
+                                     "guest has not finished",
+                                     icon=Icon("activity", size=16, weight="thin"))),
+                    gap=16, align="stretch",
                 ),
                 self.sessions_block(),
                 self.checkins_block(),
@@ -284,7 +334,7 @@ class QuickPassPage(App):
                     TableCell(Text(s["room"], variant="muted")),
                     TableCell(Tag(s["provider"])),
                     TableCell(Text(s["provider_status"], variant="muted")),
-                    TableCell(Tag(s["status"])),
+                    TableCell(RecordTag(s["status"])),
                     TableCell(Text(s["updated"], variant="muted")),
                     TableCell(self.session_link(s)),
                 ) for s in self.sessions],

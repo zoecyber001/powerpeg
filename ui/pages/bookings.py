@@ -12,7 +12,7 @@ function-invoke bridge, so it does not pretend to write.
 from workpeg.ui import (
     App, State, Padding, Column, Row, Text, Button, Table, TableHeader,
     TableCell, TableRow, Tag, Link, biz_url, navigate, set_title, store,
-    workpeg,
+    workpeg, toast,
 )
 
 from components import EmptyState, ErrorState, LoadingState, PageHeader
@@ -33,11 +33,31 @@ class BookingsPage(App):
     booking_rows = State(0)
 
     async def on_mount(self):
-        store.page_title = "Bookings"
+        if store.page_title != "Bookings":
+            store.page_title = "Bookings"
         set_title("Bookings")
         await self.load()
 
     async def table(self, name):
+        key = str(store.business) + ":" + name
+        found = store.tables.get(key)
+        if found is not None:
+            return found
+        looked_up = await self.table_uncached(name)
+        if looked_up is not None:
+            store.tables[key] = looked_up
+        return looked_up
+
+    async def read_rows(self, table_uuid, limit):
+        key = str(store.business) + ":rows:" + str(table_uuid) + ":" + str(limit)
+        cached = store.rows.get(key)
+        if cached is not None:
+            return cached
+        rows = await workpeg.get_rows(table_uuid, limit=limit)
+        store.rows[key] = rows
+        return rows
+
+    async def table_uncached(self, name):
         """This business's table with that name, created if absent.
 
         Found by the table's own namespace label (get_tables filters
@@ -89,19 +109,46 @@ class BookingsPage(App):
             {"id": "authorised_reason", "name": "authorised_reason", "type": "text", "position": 11000},
             {"id": "updated_at", "name": "updated_at", "type": "datetime", "position": 12000},
         ]
-        tables = await workpeg.get_tables(name)
-        if len(tables) > 0:
-            return tables[0]
+        try:
+            all_tables = await workpeg.get_tables()
+            for t in all_tables:
+                store.tables[str(store.business) + ":" + str(t.get("name"))] = t
+                if t.get("namespace"):
+                    store.tables[str(store.business) + ":" + str(t.get("namespace"))] = t
+                if t.get("name") == name or t.get("namespace") == name:
+                    return t
+        except Exception:
+            pass
+
+        try:
+            tables = await workpeg.get_tables(name)
+            if len(tables) > 0:
+                return tables[0]
+        except Exception:
+            pass
+
         definition = defs.get(name)
         if definition is None:
             return None
-        return await workpeg.create_table({
-            "name": name,
-            "namespace": name,
-            "permission": "760",
-            "columns": definition,
-        })
+
+        try:
+            return await workpeg.create_table({
+                "name": name,
+                "namespace": name,
+                "permission": "760",
+                "columns": definition,
+            })
+        except Exception:
+            try:
+                again = await workpeg.get_tables()
+                for t in again:
+                    if t.get("name") == name or t.get("namespace") == name:
+                        return t
+            except Exception:
+                pass
+            return None
     async def load(self):
+        store.rows = {}
         try:
             self.error = ""
             self.enabled = await self.module_on()
@@ -111,12 +158,12 @@ class BookingsPage(App):
             if self.enabled:
                 rooms_table = await self.table("rooms")
                 if rooms_table is not None:
-                    self.rooms = await workpeg.get_rows(
-                        rooms_table["uuid"], limit=200)
+                    self.rooms = await self.read_rows(
+                        rooms_table["uuid"], 200)
                 bookings_table = await self.table("bookings")
                 if bookings_table is not None:
-                    self.bookings = await workpeg.get_rows(
-                        bookings_table["uuid"], limit=200)
+                    self.bookings = await self.read_rows(
+                        bookings_table["uuid"], 200)
                     for row in self.bookings:
                         data = row.get("data") or {}
                         data["start_display"] = self.stamp(
@@ -124,8 +171,7 @@ class BookingsPage(App):
                         data["end_display"] = self.stamp(data.get("end_at"))
                 payments_table = await self.table("payments")
                 if payments_table is not None:
-                    paid = await workpeg.get_rows(payments_table["uuid"],
-                                                  limit=500)
+                    paid = await self.read_rows(payments_table["uuid"], 500)
                     by_booking = {}
                     for row in paid:
                         data = row.get("data") or {}
@@ -135,7 +181,7 @@ class BookingsPage(App):
             self.inventory_rows = len(self.rooms)
             self.booking_rows = len(self.bookings)
         except Exception as e:
-            self.error = e.message
+            self.error = str(e)
         self.loading = False
 
 
@@ -144,15 +190,17 @@ class BookingsPage(App):
         table = await self.table("business_modules")
         if table is None:
             return True
-        rows = await workpeg.get_rows(table["uuid"], limit=100)
+        rows = await self.read_rows(table["uuid"], 100)
         if len(rows) == 0:
             return True
         for row in rows:
             data = row.get("data") or {}
-            if (data.get("module_id") == "bookings"
-                    and data.get("installed") and data.get("enabled")):
-                return True
-        return False
+            if data.get("module_id") == "bookings":
+                if data.get("installed") and data.get("enabled"):
+                    return True
+                return False
+        # No bookings module row at all means unconfigured, not switched off.
+        return True
 
     def stamp(self, value):
         """A stored ISO timestamp as the desk reads it: 13 Nov 2026, 15:00."""
@@ -256,6 +304,78 @@ class BookingsPage(App):
             gap=10, align="stretch",
         )
 
+    def action_cell(self, row):
+        if row["data"].get("booking_status") == "pending":
+            return TableCell(Button(
+                "Confirm", variant="primary", icon="check",
+                on_click=lambda: self.set_status(
+                    row["data"].get("booking_id"), "confirmed")))
+        if row["data"].get("booking_status") == "confirmed":
+            return TableCell(Button(
+                "Check in", variant="outline-gray", icon="building",
+                on_click=lambda: self.set_status(
+                    row["data"].get("booking_id"), "checked_in")))
+        if row["data"].get("booking_status") == "checked_in":
+            return TableCell(Button(
+                "Complete", variant="outline-gray", icon="check",
+                on_click=lambda: self.set_status(
+                    row["data"].get("booking_id"), "completed")))
+        return TableCell(Text("—", variant="caption"))
+
+    async def set_status(self, booking_id, status):
+        """Move one reservation along its workflow and refresh the room."""
+        self.loading = True
+        try:
+            table = await self.table("bookings")
+            rows = await self.read_rows(table["uuid"], 200)
+            target = None
+            for row in rows:
+                if (row.get("data") or {}).get("booking_id") == booking_id:
+                    target = row
+            if target is None:
+                self.error = "That reservation is no longer listed."
+                self.loading = False
+                return
+            data = target.get("data") or {}
+            data["booking_status"] = status
+            await workpeg.update_row(table["uuid"], target["uuid"], {
+                "data": data,
+            })
+            await self.sync_room(data.get("room_code"), status)
+            store.rows = {}
+            await self.load()
+            toast(booking_id + " is now " + status)
+        except Exception as e:
+            self.error = str(e) or "The reservation could not be updated."
+        self.loading = False
+
+    async def sync_room(self, room_code, status):
+        """Check-in occupies the room; completing the stay dirties it."""
+        rooms = await self.table("rooms")
+        if rooms is None:
+            return
+        rows = await self.read_rows(rooms["uuid"], 200)
+        target = None
+        for row in rows:
+            if (row.get("data") or {}).get("room_code") == room_code:
+                target = row
+        if target is None:
+            return
+        data = target.get("data") or {}
+        if status == "checked_in":
+            data["status"] = "occupied"
+            data["authorised"] = True
+            data["authorised_reason"] = "Guests checked in"
+        elif status == "completed":
+            data["status"] = "dirty"
+            data["authorised"] = False
+            data["authorised_reason"] = ""
+        else:
+            return
+        await workpeg.update_row(rooms["uuid"], target["uuid"], {
+            "data": data,
+        })
+
     def bookings_table(self):
         return Column(
             Row(
@@ -272,6 +392,7 @@ class BookingsPage(App):
                     TableCell(title="End"),
                     TableCell(title="Status"),
                     TableCell(title="Payment"),
+                    TableCell(title="Action"),
                     TableCell(title="Open"),
                 ),
                 *[TableRow(
@@ -287,6 +408,7 @@ class BookingsPage(App):
                     TableCell(Tag(r["data"].get("booking_status", ""))),
                     TableCell(Tag(self.payments.get(
                         r["data"].get("booking_id")) or "unpaid")),
+                    self.action_cell(r),
                     TableCell(Link("View", href=biz_url(
                         "/bookings/" + r["data"].get("booking_id", "")))),
                 ) for r in self.bookings],

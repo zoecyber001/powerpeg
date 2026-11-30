@@ -23,11 +23,31 @@ class BookingDetailPage(App):
     check_in = State({})
 
     async def on_mount(self):
-        store.page_title = "Booking"
+        if store.page_title != "Booking":
+            store.page_title = "Booking"
         set_title("Booking")
         await self.load()
 
     async def table(self, name):
+        key = str(store.business) + ":" + name
+        found = store.tables.get(key)
+        if found is not None:
+            return found
+        looked_up = await self.table_uncached(name)
+        if looked_up is not None:
+            store.tables[key] = looked_up
+        return looked_up
+
+    async def read_rows(self, table_uuid, limit):
+        key = str(store.business) + ":rows:" + str(table_uuid) + ":" + str(limit)
+        cached = store.rows.get(key)
+        if cached is not None:
+            return cached
+        rows = await workpeg.get_rows(table_uuid, limit=limit)
+        store.rows[key] = rows
+        return rows
+
+    async def table_uncached(self, name):
         """This business's table with that name, created if absent.
 
         Found by the table's own namespace label (get_tables filters
@@ -49,19 +69,46 @@ class BookingDetailPage(App):
             {"id": "source", "name": "source", "type": "text", "position": 9000},
             {"id": "metadata", "name": "metadata", "type": "text", "position": 10000},
         ]
-        tables = await workpeg.get_tables(name)
-        if len(tables) > 0:
-            return tables[0]
+        try:
+            all_tables = await workpeg.get_tables()
+            for t in all_tables:
+                store.tables[str(store.business) + ":" + str(t.get("name"))] = t
+                if t.get("namespace"):
+                    store.tables[str(store.business) + ":" + str(t.get("namespace"))] = t
+                if t.get("name") == name or t.get("namespace") == name:
+                    return t
+        except Exception:
+            pass
+
+        try:
+            tables = await workpeg.get_tables(name)
+            if len(tables) > 0:
+                return tables[0]
+        except Exception:
+            pass
+
         definition = defs.get(name)
         if definition is None:
             return None
-        return await workpeg.create_table({
-            "name": name,
-            "namespace": name,
-            "permission": "760",
-            "columns": definition,
-        })
+
+        try:
+            return await workpeg.create_table({
+                "name": name,
+                "namespace": name,
+                "permission": "760",
+                "columns": definition,
+            })
+        except Exception:
+            try:
+                again = await workpeg.get_tables()
+                for t in again:
+                    if t.get("name") == name or t.get("namespace") == name:
+                        return t
+            except Exception:
+                pass
+            return None
     async def load(self):
+        store.rows = {}
         try:
             self.error = ""
             booking_id = route.booking_id
@@ -98,7 +145,7 @@ class BookingDetailPage(App):
                             data.get("activated_at"))
                         self.check_in = data
         except Exception as e:
-            self.error = e.message
+            self.error = str(e)
         self.loading = False
 
     async def module_on(self):
@@ -106,21 +153,23 @@ class BookingDetailPage(App):
         table = await self.table("business_modules")
         if table is None:
             return True
-        rows = await workpeg.get_rows(table["uuid"], limit=100)
+        rows = await self.read_rows(table["uuid"], 100)
         if len(rows) == 0:
             return True
         for row in rows:
             data = row.get("data") or {}
-            if (data.get("module_id") == "bookings"
-                    and data.get("installed") and data.get("enabled")):
-                return True
-        return False
+            if data.get("module_id") == "bookings":
+                if data.get("installed") and data.get("enabled"):
+                    return True
+                return False
+        # No bookings module row at all means unconfigured, not switched off.
+        return True
 
     async def read(self, name):
         table = await self.table(name)
         if table is None:
             return []
-        return await workpeg.get_rows(table["uuid"], limit=500)
+        return await self.read_rows(table["uuid"], 500)
 
     def stamp(self, value):
         """A stored ISO timestamp as the desk reads it: 13 Nov 2026, 15:00."""

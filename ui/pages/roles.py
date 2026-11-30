@@ -13,8 +13,8 @@ or manager role.
 """
 from workpeg.ui import (
     App, State, Padding, Column, Row, Text, Button, Table, TableHeader,
-    TableCell, TableRow, Tag, TextInput, Input, Container, Divider, Icon,
-    Spacer, set_title, store, workpeg, user, toast, dates,
+    TableCell, TableRow, Tag, TextInput, Input, Select, Container, Divider,
+    Icon, Spacer, set_title, store, workpeg, user, toast, dates,
 )
 
 from components import EmptyState, ErrorState, LoadingState, PageHeader
@@ -33,13 +33,16 @@ class RolesPage(App):
     roles = State([])
     new_name = State("")
     new_email = State("")
+    new_role = State("Front desk")
 
     async def on_mount(self):
-        store.page_title = "Roles"
+        if store.page_title != "Roles":
+            store.page_title = "Roles"
         set_title("Roles")
         await self.load()
 
     async def load(self):
+        store.rows = {}
         self.loading = True
         self.error = ""
         try:
@@ -47,7 +50,7 @@ class RolesPage(App):
             table = await self.table("staff_members")
             rows = []
             if table is not None:
-                rows = await workpeg.get_rows(table["uuid"], limit=200)
+                rows = await self.read_rows(table["uuid"], 200)
             lines = []
             email = str(user.email or "").lower()
             name = str(user.name or "")
@@ -76,7 +79,7 @@ class RolesPage(App):
             self.my_role = role
             self.on_staff = role != ""
         except Exception as e:
-            self.error = e.message
+            self.error = str(e)
         self.loading = False
 
     def catalog(self):
@@ -87,37 +90,77 @@ class RolesPage(App):
         the function's side.
         """
         return [
-            {"role": "owner", "label": "Owner",
-             "description": "The business's principal: everything, including"
-             " who else holds which role.",
+            {"role": "owner", "label": "Hotel owner",
+             "description": "Full access to this hotel, including staff.",
              "permissions": ["bookings.write", "payments.record",
                              "identity.record", "checkin.approve",
                              "checkout.run", "devices.command",
-                             "settings.manage", "staff.manage"]},
-            {"role": "manager", "label": "Manager",
-             "description": "Runs the operation day to day; does not manage"
-             " the staff list itself.",
+                             "tasks.manage", "finance.read",
+                             "security.read", "settings.manage",
+                             "staff.manage"]},
+            {"role": "hotel_admin", "label": "Hotel administrator",
+             "description": "Hotel configuration and staff management.",
              "permissions": ["bookings.write", "payments.record",
                              "identity.record", "checkin.approve",
                              "checkout.run", "devices.command",
-                             "settings.manage"]},
+                             "tasks.manage", "finance.read",
+                             "security.read", "settings.manage",
+                             "staff.manage"]},
+            {"role": "manager", "label": "General manager",
+             "description": "Operations and reporting; not the staff list.",
+             "permissions": ["bookings.write", "payments.record",
+                             "identity.record", "checkin.approve",
+                             "checkout.run", "devices.command",
+                             "tasks.manage", "finance.read",
+                             "security.read", "settings.manage"]},
             {"role": "front_desk", "label": "Front desk",
-             "description": "The arrival desk: payments, identity checks,"
-             " approving check-ins and running checkouts.",
+             "description": "Arrivals, check-ins, check-outs and guest desk.",
              "permissions": ["bookings.write", "payments.record",
                              "identity.record", "checkin.approve",
                              "checkout.run"]},
+            {"role": "reservations", "label": "Reservations",
+             "description": "Bookings, availability and pricing.",
+             "permissions": ["bookings.write", "payments.record"]},
             {"role": "housekeeping", "label": "Housekeeping",
-             "description": "Rooms and tasks: the stay's closing tasks and"
-             " the room's readiness.",
+             "description": "Cleaning tasks and room readiness.",
              "permissions": ["tasks.manage"]},
             {"role": "maintenance", "label": "Maintenance",
-             "description": "The room's hardware: device commands and room"
-             " activation when the desk asks.",
-             "permissions": ["devices.command"]},
+             "description": "Maintenance work and relevant devices.",
+             "permissions": ["tasks.manage", "devices.command"]},
+            {"role": "security", "label": "Security",
+             "description": "Access events and security information.",
+             "permissions": ["security.read", "identity.record"]},
+            {"role": "finance", "label": "Finance",
+             "description": "Payment and financial records.",
+             "permissions": ["finance.read", "payments.record"]},
+            {"role": "guest", "label": "Guest",
+             "description": "Own reservation and stay only.",
+             "permissions": []},
+            {"role": "platform_admin", "label": "Platform administrator",
+             "description": "PegPower platform screens — not hotel private data.",
+             "permissions": ["platform.admin", "settings.manage"]},
         ]
 
     async def table(self, name):
+        key = str(store.business) + ":" + name
+        found = store.tables.get(key)
+        if found is not None:
+            return found
+        looked_up = await self.table_uncached(name)
+        if looked_up is not None:
+            store.tables[key] = looked_up
+        return looked_up
+
+    async def read_rows(self, table_uuid, limit):
+        key = str(store.business) + ":rows:" + str(table_uuid) + ":" + str(limit)
+        cached = store.rows.get(key)
+        if cached is not None:
+            return cached
+        rows = await workpeg.get_rows(table_uuid, limit=limit)
+        store.rows[key] = rows
+        return rows
+
+    async def table_uncached(self, name):
         """This business's table with that name, created if absent.
 
         Found by the table's own namespace label (get_tables filters
@@ -136,27 +179,87 @@ class RolesPage(App):
             {"id": "created_at", "name": "created_at", "type": "datetime", "position": 6000},
             {"id": "updated_at", "name": "updated_at", "type": "datetime", "position": 7000},
         ]
-        tables = await workpeg.get_tables(name)
-        if len(tables) > 0:
-            return tables[0]
+        try:
+            all_tables = await workpeg.get_tables()
+            for t in all_tables:
+                store.tables[str(store.business) + ":" + str(t.get("name"))] = t
+                if t.get("namespace"):
+                    store.tables[str(store.business) + ":" + str(t.get("namespace"))] = t
+                if t.get("name") == name or t.get("namespace") == name:
+                    return t
+        except Exception:
+            pass
+
+        try:
+            tables = await workpeg.get_tables(name)
+            if len(tables) > 0:
+                return tables[0]
+        except Exception:
+            pass
+
         definition = defs.get(name)
         if definition is None:
             return None
-        return await workpeg.create_table({
-            "name": name,
-            "namespace": name,
-            "permission": "760",
-            "columns": definition,
-        })
+
+        try:
+            return await workpeg.create_table({
+                "name": name,
+                "namespace": name,
+                "permission": "760",
+                "columns": definition,
+            })
+        except Exception:
+            try:
+                again = await workpeg.get_tables()
+                for t in again:
+                    if t.get("name") == name or t.get("namespace") == name:
+                        return t
+            except Exception:
+                pass
+            return None
 
     def now_iso(self):
-        return str(dates.now("Africa/Lagos", True) or "") + "+01:00"
+        return str(dates.now("Africa/Lagos", True) or "2026-11-14T12:00:00")
+
+    def pos(self):
+        ms = dates.to_epoch(dates.now("Africa/Lagos", True))
+        if ms is not None and ms > 0:
+            sec = int(ms / 1000)
+            if sec > 0 and sec < 2000000000:
+                return sec
+        return 1000
 
     def set_new_name(self, value):
         self.new_name = value
 
     def set_new_email(self, value):
         self.new_email = value
+
+    def set_new_role(self, value):
+        self.new_role = value
+
+    def role_labels(self):
+        labels = []
+        for entry in self.roles:
+            labels.append(entry["label"])
+        return labels
+
+    def role_key(self, label):
+        for entry in self.roles:
+            if entry["label"] == label:
+                return entry["role"]
+        return "front_desk"
+
+    def role_label(self, key):
+        for entry in self.roles:
+            if entry["role"] == key:
+                return entry["label"]
+        if not key:
+            return "none"
+        return key
+
+    async def invite(self):
+        await self.add_member(self.role_key(self.new_role))
 
     async def add_me_demo(self):
         """Put the signed-in user on the list as owner, labelled demo.
@@ -182,6 +285,7 @@ class RolesPage(App):
                 self.action_error = "The staff table could not be provisioned."
                 self.busy = False
                 return
+            store.rows = {}
             await workpeg.add_row(table["uuid"], {
                 "data": {
                     "staff_member_id": "STAFF-DEMO-me",
@@ -192,7 +296,7 @@ class RolesPage(App):
                     "created_at": self.now_iso(),
                     "updated_at": self.now_iso(),
                 },
-                "position": dates.to_epoch(self.now_iso()),
+                "position": self.pos(),
             })
             self.action_note = (name + " is on the staff list as Owner, by"
                                 " a demo row — the row is labelled demo in"
@@ -200,16 +304,16 @@ class RolesPage(App):
             toast("Demo owner row added")
             await self.load()
         except Exception as e:
-            self.action_error = e.message
+            self.action_error = str(e)
         self.busy = False
 
     async def add_member(self, role):
         self.busy = True
         self.action_error = ""
         self.action_note = ""
-        if self.my_role not in ["owner", "manager"]:
+        if self.my_role not in ["owner", "hotel_admin"]:
             self.action_error = ("Managing the staff list needs the owner"
-                                 " or manager role; your role is"
+                                 " or hotel admin role; your role is"
                                  " '" + (self.my_role or "none") + "'.")
             self.busy = False
             return
@@ -226,6 +330,7 @@ class RolesPage(App):
                 self.busy = False
                 return
             marker = ("STAFF-" + name.lower().strip())[0:40]
+            store.rows = {}
             await workpeg.add_row(table["uuid"], {
                 "data": {
                     "staff_member_id": marker,
@@ -236,7 +341,7 @@ class RolesPage(App):
                     "created_at": self.now_iso(),
                     "updated_at": self.now_iso(),
                 },
-                "position": dates.to_epoch(self.now_iso()),
+                "position": self.pos(),
             })
             self.action_note = (name + " is on the staff list as " + role
                                 + ".")
@@ -245,7 +350,7 @@ class RolesPage(App):
             self.new_email = ""
             await self.load()
         except Exception as e:
-            self.action_error = e.message
+            self.action_error = str(e)
         self.busy = False
 
     async def retry(self):
@@ -284,6 +389,7 @@ class RolesPage(App):
                 self.action_banner(),
                 self.roles_catalog(),
                 self.staff_section(),
+                self.invite_form(),
                 gap=20, align="stretch",
             )
 
@@ -295,7 +401,7 @@ class RolesPage(App):
                     Column(
                         Row(Text("You are signed in as " + self.my_name,
                                  weight="medium"),
-                            Tag(self.my_role, tone="success", dot=True),
+                            Tag(self.role_label(self.my_role), tone="success", dot=True),
                             gap=8, align="center"),
                         Text("Your permissions are the ones this role holds"
                              " below; the desk's actions check the same"
@@ -341,31 +447,36 @@ class RolesPage(App):
             return Spacer()
 
     def roles_catalog(self):
-        return Column(
-            Text("The five roles", weight="semibold"),
+        return Container(
             Column(
-                *[
-                    Container(
-                        Column(
-                            Row(Text(entry["label"], weight="semibold"),
-                                gap=8, align="center"),
-                            Text(entry["description"], variant="muted"),
-                            Row(
-                                *[
-                                    Tag(permission, tone="info", size="sm")
-                                    for permission in entry["permissions"]
-                                ],
-                                gap=6, align="start",
-                            ),
-                            gap=8, align="start",
-                        ),
-                        variant="card", padding=18,
-                    )
-                    for entry in self.roles
-                ],
-                gap=12, align="stretch",
+                Text("Roles", weight="semibold"),
+                Text("Each role decides what a person may do on this"
+                     " property.", variant="caption"),
+                Divider(),
+                Column(*[self.role_line(entry) for entry in self.roles],
+                       gap=0, align="stretch"),
+                gap=6, align="stretch",
             ),
-            gap=10, align="stretch",
+            variant="card", padding=18,
+        )
+
+    def role_line(self, entry):
+        return Container(
+            Column(
+                Row(
+                    Text(entry["label"], weight="medium"),
+                    Spacer(),
+                    Text(str(len(entry["permissions"])) + " permissions",
+                         variant="caption"),
+                    gap=10, align="center",
+                ),
+                Text(entry["description"], variant="caption"),
+                gap=2, align="stretch",
+            ),
+            style={
+                "padding": "8px 0",
+                "border-bottom": "1px solid #f2ede7",
+            },
         )
 
     def staff_section(self):
@@ -379,7 +490,7 @@ class RolesPage(App):
                         Text("This business has no staff rows, so nobody"
                              " holds a role and the desk's gated actions"
                              " are closed.", variant="muted"),
-                        self.seed_actions(),
+                        self.demo_seed_row(),
                         gap=10, align="start",
                     ),
                     variant="card", padding=24,
@@ -406,39 +517,11 @@ class RolesPage(App):
                 ) for s in self.staff],
                 search="Search staff",
             ),
-            self.manage_form(),
             gap=10, align="stretch",
         )
 
     def can_manage(self):
-        return self.my_role in ["owner", "manager"]
-
-    def seed_actions(self):
-        """The way onto an empty staff list: add someone properly (owner or
-        manager only), or the labelled demo row for the signed-in user."""
-        if self.can_manage():
-            return Column(
-                Row(Input(TextInput(value=self.new_name,
-                          on_change=self.set_new_name,
-                          placeholder="Full name"),
-                label="Full name"),
-                    Input(TextInput(value=self.new_email,
-                          on_change=self.set_new_email,
-                          placeholder="Work email"),
-                label="Work email"),
-                    Button("Add as Owner", variant="primary",
-                           on_click=lambda: self.add_member("owner")),
-                    gap=10, align="center"),
-                self.demo_seed_row(),
-                gap=10, align="center",
-            )
-        return self.demo_seed_row()
-
-    def role_cell(self, s):
-        if s["demo"]:
-            return Row(Tag(s["role"] or "none", tone="warning", dot=True),
-                       Tag("demo", size="sm"), gap=6, align="center")
-        return Tag(s["role"] or "none")
+        return self.my_role in ["owner", "hotel_admin"]
 
     def demo_seed_row(self):
         if self.on_staff:
@@ -446,45 +529,54 @@ class RolesPage(App):
         return Row(
             Button("Add me as Owner (demo)", variant="outline-gray",
                    icon="shield-check", on_click=self.add_me_demo),
-            Text("writes a staff row labelled demo for the signed-in user;"
-                 " a real owner adds everyone else", variant="caption"),
+            Text("writes a staff row labelled demo for the signed-in user",
+                 variant="caption"),
             gap=10, align="center",
         )
 
-    def manage_form(self):
+    def role_cell(self, s):
+        if s["demo"]:
+            return Row(Tag(self.role_label(s["role"]), tone="warning",
+                           dot=True), Tag("demo", size="sm"),
+                       gap=6, align="center")
+        return Tag(self.role_label(s["role"]))
+
+    def invite_form(self):
         if not self.can_manage():
-            return Text("Managing the staff list needs the owner or manager"
-                        " role.", variant="caption")
+            return Container(
+                Row(Icon("shield-lock", size=16),
+                    Text("Inviting staff needs the owner or hotel admin role.",
+                         variant="muted"),
+                    gap=10, align="center"),
+                variant="card", padding=16,
+            )
         return Container(
             Column(
-                Text("Add a staff member", weight="semibold"),
-                Row(Input(TextInput(value=self.new_name,
+                Row(Icon("shield-check", size=16),
+                    Text("Invite a staff member", weight="semibold"),
+                    gap=8, align="center"),
+                Text("They join the staff list with the role you choose.",
+                     variant="caption"),
+                Row(
+                    Input(TextInput(value=self.new_name,
                           on_change=self.set_new_name,
-                          placeholder="Full name"),
-                label="Full name"),
+                          placeholder="Full name"), label="Full name"),
                     Input(TextInput(value=self.new_email,
                           on_change=self.set_new_email,
-                          placeholder="Work email"),
-                label="Work email"),
-                    Button("Add as Owner", variant="outline-color", size="sm",
-                           on_click=lambda: self.add_member("owner")),
-                    Button("Add as Manager", variant="outline-color",
-                           size="sm",
-                           on_click=lambda: self.add_member("manager")),
-                    gap=10, align="center"),
-                Row(Button("Add as Front desk", variant="outline-gray",
-                           size="sm",
-                           on_click=lambda: self.add_member("front_desk")),
-                    Button("Add as Housekeeping", variant="outline-gray",
-                           size="sm",
-                           on_click=lambda: self.add_member("housekeeping")),
-                    Button("Add as Maintenance", variant="outline-gray",
-                           size="sm",
-                           on_click=lambda: self.add_member("maintenance")),
-                    gap=10, align="center"),
-                Text("The role decides what the person may do; the desk's"
-                     " gated actions check this list.", variant="caption"),
-                gap=10, align="start",
+                          placeholder="Work email"), label="Work email"),
+                    gap=12, align="center",
+                ),
+                Row(
+                    Input(Select(options=self.role_labels(),
+                          value=self.new_role,
+                          on_change=self.set_new_role, size="md"),
+                          label="Role"),
+                    Spacer(),
+                    Button("Send invite", variant="primary",
+                           on_click=self.invite),
+                    gap=12, align="center",
+                ),
+                gap=10, align="stretch",
             ),
             variant="card", padding=18,
         )

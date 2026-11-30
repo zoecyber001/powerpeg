@@ -92,11 +92,31 @@ class MarketplacePage(App):
     seed_used = State(False)
 
     async def on_mount(self):
-        store.page_title = "Find a stay"
+        if store.page_title != "Find a stay":
+            store.page_title = "Find a stay"
         set_title("Find a stay")
         await self.load()
 
     async def table(self, name):
+        key = str(store.business) + ":" + name
+        found = store.tables.get(key)
+        if found is not None:
+            return found
+        looked_up = await self.table_uncached(name)
+        if looked_up is not None:
+            store.tables[key] = looked_up
+        return looked_up
+
+    async def read_rows(self, table_uuid, limit):
+        key = str(store.business) + ":rows:" + str(table_uuid) + ":" + str(limit)
+        cached = store.rows.get(key)
+        if cached is not None:
+            return cached
+        rows = await workpeg.get_rows(table_uuid, limit=limit)
+        store.rows[key] = rows
+        return rows
+
+    async def table_uncached(self, name):
         """This business's table with that name, created if absent.
 
         Found by the table's own namespace label (get_tables filters
@@ -148,19 +168,46 @@ class MarketplacePage(App):
             {"id": "authorised_reason", "name": "authorised_reason", "type": "text", "position": 11000},
             {"id": "updated_at", "name": "updated_at", "type": "datetime", "position": 12000},
         ]
-        tables = await workpeg.get_tables(name)
-        if len(tables) > 0:
-            return tables[0]
+        try:
+            all_tables = await workpeg.get_tables()
+            for t in all_tables:
+                store.tables[str(store.business) + ":" + str(t.get("name"))] = t
+                if t.get("namespace"):
+                    store.tables[str(store.business) + ":" + str(t.get("namespace"))] = t
+                if t.get("name") == name or t.get("namespace") == name:
+                    return t
+        except Exception:
+            pass
+
+        try:
+            tables = await workpeg.get_tables(name)
+            if len(tables) > 0:
+                return tables[0]
+        except Exception:
+            pass
+
         definition = defs.get(name)
         if definition is None:
             return None
-        return await workpeg.create_table({
-            "name": name,
-            "namespace": name,
-            "permission": "760",
-            "columns": definition,
-        })
+
+        try:
+            return await workpeg.create_table({
+                "name": name,
+                "namespace": name,
+                "permission": "760",
+                "columns": definition,
+            })
+        except Exception:
+            try:
+                again = await workpeg.get_tables()
+                for t in again:
+                    if t.get("name") == name or t.get("namespace") == name:
+                        return t
+            except Exception:
+                pass
+            return None
     async def load(self):
+        store.rows = {}
         self.loading = True
         self.error = ""
         try:
@@ -171,10 +218,10 @@ class MarketplacePage(App):
                               "is nothing to sell here.")
                 self.loading = False
                 return
-            rows = await workpeg.get_rows(table["uuid"], limit=200)
+            rows = await self.read_rows(table["uuid"], 200)
             if len(rows) == 0:
                 await self.seed_rows(table["uuid"])
-                rows = await workpeg.get_rows(table["uuid"], limit=200)
+                rows = await self.read_rows(table["uuid"], 200)
             self.stays = self.stay_list(rows)
         except Exception as e:
             self.stays = []
@@ -223,6 +270,7 @@ class MarketplacePage(App):
         ]
         position = 1000
         for row in stays:
+            store.rows = {}
             await workpeg.add_row(table_uuid, {"data": row,
                                                "position": position})
             position = position + 1000
@@ -458,12 +506,32 @@ class HotelDetailPage(App):
     busy = State(False)
 
     async def on_mount(self):
-        store.page_title = "Book a stay"
+        if store.page_title != "Book a stay":
+            store.page_title = "Book a stay"
         set_title("Book a stay")
         self.stay_id = route.stay_id or ""
         await self.load()
 
     async def table(self, name):
+        key = str(store.business) + ":" + name
+        found = store.tables.get(key)
+        if found is not None:
+            return found
+        looked_up = await self.table_uncached(name)
+        if looked_up is not None:
+            store.tables[key] = looked_up
+        return looked_up
+
+    async def read_rows(self, table_uuid, limit):
+        key = str(store.business) + ":rows:" + str(table_uuid) + ":" + str(limit)
+        cached = store.rows.get(key)
+        if cached is not None:
+            return cached
+        rows = await workpeg.get_rows(table_uuid, limit=limit)
+        store.rows[key] = rows
+        return rows
+
+    async def table_uncached(self, name):
         """This business's table with that name, created if absent.
 
         Found by the table's own namespace label (get_tables filters
@@ -515,19 +583,46 @@ class HotelDetailPage(App):
             {"id": "authorised_reason", "name": "authorised_reason", "type": "text", "position": 11000},
             {"id": "updated_at", "name": "updated_at", "type": "datetime", "position": 12000},
         ]
-        tables = await workpeg.get_tables(name)
-        if len(tables) > 0:
-            return tables[0]
+        try:
+            all_tables = await workpeg.get_tables()
+            for t in all_tables:
+                store.tables[str(store.business) + ":" + str(t.get("name"))] = t
+                if t.get("namespace"):
+                    store.tables[str(store.business) + ":" + str(t.get("namespace"))] = t
+                if t.get("name") == name or t.get("namespace") == name:
+                    return t
+        except Exception:
+            pass
+
+        try:
+            tables = await workpeg.get_tables(name)
+            if len(tables) > 0:
+                return tables[0]
+        except Exception:
+            pass
+
         definition = defs.get(name)
         if definition is None:
             return None
-        return await workpeg.create_table({
-            "name": name,
-            "namespace": name,
-            "permission": "760",
-            "columns": definition,
-        })
+
+        try:
+            return await workpeg.create_table({
+                "name": name,
+                "namespace": name,
+                "permission": "760",
+                "columns": definition,
+            })
+        except Exception:
+            try:
+                again = await workpeg.get_tables()
+                for t in again:
+                    if t.get("name") == name or t.get("namespace") == name:
+                        return t
+            except Exception:
+                pass
+            return None
     async def load(self):
+        store.rows = {}
         self.loading = True
         self.error = ""
         try:
@@ -538,7 +633,7 @@ class HotelDetailPage(App):
                               "is nothing to book here.")
                 self.loading = False
                 return
-            rows = await workpeg.get_rows(table["uuid"], limit=200)
+            rows = await self.read_rows(table["uuid"], 200)
             self.rooms = self.room_list(rows)
             self.name_from(rows)
             self.windows = self.build_windows()
@@ -717,6 +812,7 @@ class HotelDetailPage(App):
             booking_id = "BKG-" + str(stamp)
             payment_id = "PAY-" + str(stamp)
             stamp = dates.to_epoch(dates.now("Africa/Lagos"))
+            store.rows = {}
             await workpeg.add_row(bookings["uuid"], {
                 "data": {
                     "booking_id": booking_id,
@@ -728,6 +824,7 @@ class HotelDetailPage(App):
                 },
                 "position": stamp,
             })
+            store.rows = {}
             await workpeg.add_row(payments["uuid"], {
                 "data": {
                     "payment_id": payment_id,
@@ -750,7 +847,7 @@ class HotelDetailPage(App):
 
     async def overlapping_booking(self, table_uuid):
         """A confirmed booking on this room that overlaps the chosen nights."""
-        rows = await workpeg.get_rows(table_uuid, limit=500)
+        rows = await self.read_rows(table_uuid, 500)
         found = None
         for row in rows:
             data = row.get("data") or {}
@@ -1165,11 +1262,31 @@ class BusinessReservationsPage(App):
     rows = State(0)
 
     async def on_mount(self):
-        store.page_title = "Reservations"
+        if store.page_title != "Reservations":
+            store.page_title = "Reservations"
         set_title("Reservations")
         await self.load()
 
     async def table(self, name):
+        key = str(store.business) + ":" + name
+        found = store.tables.get(key)
+        if found is not None:
+            return found
+        looked_up = await self.table_uncached(name)
+        if looked_up is not None:
+            store.tables[key] = looked_up
+        return looked_up
+
+    async def read_rows(self, table_uuid, limit):
+        key = str(store.business) + ":rows:" + str(table_uuid) + ":" + str(limit)
+        cached = store.rows.get(key)
+        if cached is not None:
+            return cached
+        rows = await workpeg.get_rows(table_uuid, limit=limit)
+        store.rows[key] = rows
+        return rows
+
+    async def table_uncached(self, name):
         """This business's table with that name, created if absent.
 
         Found by the table's own namespace label (get_tables filters
@@ -1221,19 +1338,46 @@ class BusinessReservationsPage(App):
             {"id": "authorised_reason", "name": "authorised_reason", "type": "text", "position": 11000},
             {"id": "updated_at", "name": "updated_at", "type": "datetime", "position": 12000},
         ]
-        tables = await workpeg.get_tables(name)
-        if len(tables) > 0:
-            return tables[0]
+        try:
+            all_tables = await workpeg.get_tables()
+            for t in all_tables:
+                store.tables[str(store.business) + ":" + str(t.get("name"))] = t
+                if t.get("namespace"):
+                    store.tables[str(store.business) + ":" + str(t.get("namespace"))] = t
+                if t.get("name") == name or t.get("namespace") == name:
+                    return t
+        except Exception:
+            pass
+
+        try:
+            tables = await workpeg.get_tables(name)
+            if len(tables) > 0:
+                return tables[0]
+        except Exception:
+            pass
+
         definition = defs.get(name)
         if definition is None:
             return None
-        return await workpeg.create_table({
-            "name": name,
-            "namespace": name,
-            "permission": "760",
-            "columns": definition,
-        })
+
+        try:
+            return await workpeg.create_table({
+                "name": name,
+                "namespace": name,
+                "permission": "760",
+                "columns": definition,
+            })
+        except Exception:
+            try:
+                again = await workpeg.get_tables()
+                for t in again:
+                    if t.get("name") == name or t.get("namespace") == name:
+                        return t
+            except Exception:
+                pass
+            return None
     async def load(self):
+        store.rows = {}
         self.loading = True
         self.error = ""
         self.bookings = []
@@ -1243,7 +1387,7 @@ class BusinessReservationsPage(App):
             if self.enabled:
                 bk = await self.table("bookings")
                 if bk is not None:
-                    raw = await workpeg.get_rows(bk["uuid"], limit=200)
+                    raw = await self.read_rows(bk["uuid"], 200)
                     for row in raw:
                         data = row.get("data") or {}
                         data["start_display"] = self.stamp(data.get("start_at"))
@@ -1251,7 +1395,7 @@ class BusinessReservationsPage(App):
                     self.bookings = raw
                 pay = await self.table("payments")
                 if pay is not None:
-                    paid = await workpeg.get_rows(pay["uuid"], limit=500)
+                    paid = await self.read_rows(pay["uuid"], 500)
                     by_booking = {}
                     for row in paid:
                         data = row.get("data") or {}
@@ -1281,7 +1425,7 @@ class BusinessReservationsPage(App):
         table = await self.table("business_modules")
         if table is None:
             return True
-        rows = await workpeg.get_rows(table["uuid"], limit=100)
+        rows = await self.read_rows(table["uuid"], 100)
         if len(rows) == 0:
             return True
         for row in rows:

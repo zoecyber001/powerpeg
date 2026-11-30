@@ -419,8 +419,12 @@ def test_access_control() -> None:
     from app import roles
 
     # The matrix: who holds what, and who does not.
-    check("owner holds every permission",
-          roles.permissions_for("owner") == sorted(roles.PERMISSIONS))
+    check("owner holds every hotel permission (not platform.admin)",
+          roles.permissions_for("owner") == sorted(
+              set(roles.PERMISSIONS) - {"platform.admin"}))
+    check("platform admin does not unlock hotel guest payments",
+          not roles.role_may("platform_admin", "payments.record")
+          and not roles.role_may("platform_admin", "checkin.approve"))
     check("front desk may approve a check-in",
           roles.role_may("front_desk", "checkin.approve"))
     check("front desk may not manage staff",
@@ -431,6 +435,13 @@ def test_access_control() -> None:
           roles.role_may("maintenance", "devices.command"))
     check("housekeeping may not queue a device command",
           not roles.role_may("housekeeping", "devices.command"))
+    check("housekeeping may manage tasks",
+          roles.role_may("housekeeping", "tasks.manage"))
+    check("reservations may write bookings but not approve check-in",
+          roles.role_may("reservations", "bookings.write")
+          and not roles.role_may("reservations", "checkin.approve"))
+    check("guest holds no staff permissions",
+          roles.permissions_for("guest") == [])
     check("an unidentified caller holds nothing",
           roles.permissions_for("") == []
           and not roles.role_may("", "bookings.write"))

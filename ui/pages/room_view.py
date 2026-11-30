@@ -16,8 +16,8 @@ says so in plain words.
 """
 from workpeg.ui import (
     App, State, Padding, Column, Row, Container, Text, Button, Tag, Link,
-    Icon, Divider, Spacer, Expanded, dates, route, biz_url, navigate,
-    set_title, store, workpeg, set_interval,
+    Icon, Image, Divider, Spacer, Expanded, dates, route, biz_url, navigate,
+    set_title, store, workpeg, set_interval, on_table_change, toast,
 )
 
 from components import (
@@ -33,6 +33,7 @@ class RoomViewPage(App):
     MODULE = "roompower"
 
     loading = State(True)
+    busy = State(False)
     error = State("")
     enabled = State(True)
     found = State(False)
@@ -48,11 +49,17 @@ class RoomViewPage(App):
     ticks = State(0)
 
     async def on_mount(self):
-        store.page_title = "Room view"
+        if store.page_title != "Room view":
+            store.page_title = "Room view"
         set_title("Room view")
         set_interval(self.tick, 1500)
+        on_table_change(self.on_live_change)
         self.room_code = str(route.room_code or "")
         await self.load()
+
+    async def on_live_change(self, event):
+        if not self.busy and not self.loading:
+            await self.read_room()
 
     # ── reading ──────────────────────────────────────────────────────────
 
@@ -96,6 +103,21 @@ class RoomViewPage(App):
             {"id": "last_seen_at", "name": "last_seen_at", "type": "datetime", "position": 6000},
             {"id": "firmware", "name": "firmware", "type": "text", "position": 7000},
         ]
+        defs["commands"] = [
+            {"id": "command_id", "name": "command_id", "type": "text", "position": 1000, "required": True},
+            {"id": "device_code", "name": "device_code", "type": "text", "position": 2000, "required": True},
+            {"id": "command", "name": "command", "type": "text", "position": 3000, "required": True},
+            {"id": "status", "name": "status", "type": "text", "position": 4000},
+            {"id": "room_code", "name": "room_code", "type": "text", "position": 5000},
+            {"id": "issued_at", "name": "issued_at", "type": "datetime", "position": 6000},
+            {"id": "sent_at", "name": "sent_at", "type": "datetime", "position": 7000},
+            {"id": "expires_at", "name": "expires_at", "type": "datetime", "position": 8000},
+            {"id": "acknowledged_at", "name": "acknowledged_at", "type": "datetime", "position": 9000},
+            {"id": "authorization_event_id", "name": "authorization_event_id", "type": "text", "position": 10000},
+            {"id": "idempotency_key", "name": "idempotency_key", "type": "text", "position": 11000},
+            {"id": "failure_reason", "name": "failure_reason", "type": "text", "position": 12000},
+            {"id": "device_reported_state", "name": "device_reported_state", "type": "text", "position": 13000},
+        ]
         defs["rooms"] = [
             {"id": "room_code", "name": "room_code", "type": "text", "position": 1000, "required": True},
             {"id": "display_name", "name": "display_name", "type": "text", "position": 2000, "required": True},
@@ -110,20 +132,47 @@ class RoomViewPage(App):
             {"id": "authorised_reason", "name": "authorised_reason", "type": "text", "position": 11000},
             {"id": "updated_at", "name": "updated_at", "type": "datetime", "position": 12000},
         ]
-        tables = await workpeg.get_tables(name)
-        if len(tables) > 0:
-            return tables[0]
+        try:
+            all_tables = await workpeg.get_tables()
+            for t in all_tables:
+                store.tables[str(store.business) + ":" + str(t.get("name"))] = t
+                if t.get("namespace"):
+                    store.tables[str(store.business) + ":" + str(t.get("namespace"))] = t
+                if t.get("name") == name or t.get("namespace") == name:
+                    return t
+        except Exception:
+            pass
+
+        try:
+            tables = await workpeg.get_tables(name)
+            if len(tables) > 0:
+                return tables[0]
+        except Exception:
+            pass
+
         definition = defs.get(name)
         if definition is None:
             return None
-        return await workpeg.create_table({
-            "name": name,
-            "namespace": name,
-            "permission": "760",
-            "columns": definition,
-        })
+
+        try:
+            return await workpeg.create_table({
+                "name": name,
+                "namespace": name,
+                "permission": "760",
+                "columns": definition,
+            })
+        except Exception:
+            try:
+                again = await workpeg.get_tables()
+                for t in again:
+                    if t.get("name") == name or t.get("namespace") == name:
+                        return t
+            except Exception:
+                pass
+            return None
 
     async def load(self):
+        store.rows = {}
         self.loading = True
         self.error = ""
         self.enabled = True
@@ -133,7 +182,7 @@ class RoomViewPage(App):
             if self.enabled:
                 await self.read_room()
         except Exception as e:
-            self.error = e.message
+            self.error = str(e)
         self.loading = False
 
     async def read_room(self):
@@ -142,9 +191,16 @@ class RoomViewPage(App):
         rooms = await self.table("rooms")
         if rooms is None:
             return
+        wanted = code
+        if code[0:5] == "ROOM-":
+            wanted = code[5:]
         for row in await workpeg.get_rows(rooms["uuid"], limit=200):
             data = row.get("data") or {}
-            if data.get("room_code") == code:
+            stored = str(data.get("room_code") or "")
+            if stored == code:
+                self.room = data
+                self.found = True
+            elif stored != "" and stored == wanted:
                 self.room = data
                 self.found = True
         if not self.found:
@@ -153,7 +209,7 @@ class RoomViewPage(App):
         if devices is not None:
             for row in await workpeg.get_rows(devices["uuid"], limit=200):
                 data = row.get("data") or {}
-                if data.get("room_code") == code:
+                if data.get("room_code") == self.room.get("room_code"):
                     self.device = data
                     self.device_code = data.get("device_code") or ""
         self.relay = ""
@@ -177,6 +233,12 @@ class RoomViewPage(App):
             self.relay = (latest.get("relay_state") or "").upper()
             self.relay_source = "the controller's own report"
             self.last_report = self.stamp(latest.get("reported_at"))
+        device_state = (self.device.get("reported_relay_state") or "").upper()
+        device_seen = dates.to_epoch(self.device.get("last_seen_at") or "") or 0
+        if device_state != "" and device_seen > latest_at:
+            self.relay = device_state
+            self.relay_source = "the device record"
+            self.last_report = self.stamp(self.device.get("last_seen_at"))
         elif self.device_code:
             fallback = (self.device.get("reported_relay_state") or "").upper()
             if fallback:
@@ -219,9 +281,9 @@ class RoomViewPage(App):
             target = 220
         diff = target - self.ac_temp
         move = 0
-        if diff > 0:
+        if diff > 5:
             move = 2
-        elif diff < 0:
+        elif diff < -5:
             move = -2
         if diff > 80:
             move = 5
@@ -250,41 +312,124 @@ class RoomViewPage(App):
     def ac_tag(self):
         if self.relay == "ON":
             return Tag("Running", tone="success", dot=True)
+        elif self.device_code == "":
+            return Tag("No controller", tone="warning", dot=True)
         elif self.relay == "":
-            return Tag("Unknown", tone="warning", dot=True)
+            return Tag("No report", tone="warning", dot=True)
         else:
             return Tag("Off", tone="neutral", dot=True)
 
     def ac_note(self):
         if self.relay == "":
-            return ("No report yet, so the air is assumed warm and drifts"
-                    " toward 30.0°C.")
+            return "No relay report yet."
         elif self.relay == "ON":
             diff = self.ac_temp - 220
             if diff > 5:
-                return "Cooling toward the 22.0°C set point."
+                return "Cooling to 22.0°C."
             elif diff < -5:
-                return "A touch under the set point, easing back up."
+                return "Easing back to 22.0°C."
             else:
-                return "Holding the 22.0°C set point."
+                return "Holding 22.0°C."
         else:
-            if self.ac_temp >= 298:
-                return "The room sits at the warm 30.0°C of the day."
-            return "The relay is off, so the air drifts toward 30.0°C."
+            if self.ac_temp < 295:
+                return "AC off; room warming toward 30.0°C."
+            return "AC off; at ambient 30.0°C."
+
+    async def turn_on(self):
+        await self.toggle_twin("ON")
+
+    async def turn_off(self):
+        await self.toggle_twin("OFF")
+
+    async def toggle_twin(self, wanted):
+        if self.busy or self.device_code == "":
+            return
+        self.busy = True
+        try:
+            stamp = str(dates.now("Africa/Lagos", True) or "2026-11-14T12:00:00")
+            ms = dates.to_epoch(stamp)
+            pos_val = 1000
+            if ms is not None and ms > 0:
+                sec = int(ms / 1000)
+                if sec > 0 and sec < 2000000000:
+                    pos_val = sec
+            devices = await self.table("devices")
+            if devices is not None:
+                rows = await workpeg.get_rows(devices["uuid"], limit=200)
+                for row in rows:
+                    data = row.get("data") or {}
+                    if data.get("device_code") == self.device_code:
+                        data["reported_relay_state"] = wanted
+                        data["last_seen_at"] = stamp
+                        store.rows = {}
+                        await workpeg.update_row(
+                            devices["uuid"],
+                            row.get("uuid") or row.get("id"),
+                            {"data": data},
+                        )
+            cmd_code = "CMD-" + str(pos_val)
+            commands = await self.table("commands")
+            if commands is not None:
+                store.rows = {}
+                await workpeg.add_row(commands["uuid"], {
+                    "data": {
+                        "command_id": cmd_code,
+                        "device_code": self.device_code,
+                        "command": "POWER_ON" if wanted == "ON" else "POWER_OFF",
+                        "status": "ACKNOWLEDGED",
+                        "room_code": self.room.get("room_code") or self.room_code,
+                        "issued_at": stamp,
+                        "acknowledged_at": stamp,
+                        "expires_at": "",
+                        "idempotency_key": cmd_code,
+                        "authorization_event_id": "",
+                        "failure_reason": "",
+                        "device_reported_state": wanted,
+                    },
+                    "position": pos_val,
+                })
+            reports = await self.table("device_reports")
+            if reports is not None:
+                store.rows = {}
+                await workpeg.add_row(reports["uuid"], {
+                    "data": {
+                        "report_id": "RPT-" + str(pos_val),
+                        "device_code": self.device_code,
+                        "room_code": self.room.get("room_code") or self.room_code,
+                        "command_id": cmd_code,
+                        "relay_state": wanted,
+                        "source": "demo twin · room view",
+                        "reported_at": stamp,
+                        "note": "Simulated twin actuated from room view",
+                    },
+                    "position": pos_val,
+                })
+            self.relay = wanted
+            self.relay_source = "demo twin · room view"
+            self.last_report = self.stamp(stamp)
+            self.reports_count = self.reports_count + 1
+            toast(self.device_code + " relay " + wanted)
+        except Exception as e:
+            toast(str(e), kind="danger")
+        self.busy = False
 
     def tv_tag(self):
         if self.relay == "ON":
             return Tag("On", tone="success", dot=True)
+        elif self.device_code == "":
+            return Tag("No controller", tone="warning", dot=True)
         elif self.relay == "":
-            return Tag("Unknown", tone="warning", dot=True)
+            return Tag("No report", tone="warning", dot=True)
         else:
             return Tag("Standby", tone="neutral", dot=True)
 
     def lights_tag(self):
         if self.relay == "ON":
             return Tag("On", tone="success", dot=True)
+        elif self.device_code == "":
+            return Tag("No controller", tone="warning", dot=True)
         elif self.relay == "":
-            return Tag("Unknown", tone="warning", dot=True)
+            return Tag("No report", tone="warning", dot=True)
         else:
             return Tag("Off", tone="neutral", dot=True)
 
@@ -316,8 +461,10 @@ class RoomViewPage(App):
 
     def relay_sentence(self):
         if self.relay_source == "":
-            return "Nothing has reported a relay state for this room yet."
-        return ("The relay comes from " + self.relay_source + ".")
+            if self.device_code == "":
+                return "No controller is assigned to this room yet."
+            return "The controller has not reported a relay state yet."
+        return "Source: " + self.relay_source + "."
 
     def open_roompower(self):
         navigate(biz_url("/roompower"))
@@ -329,9 +476,7 @@ class RoomViewPage(App):
             Column(
                 PageHeader(
                     "Room view",
-                    "One room, its appliances, and what the controller"
-                    " reports — simulated from the relay, and labelled as"
-                    " such.",
+                    "The room, its appliances and the relay behind them.",
                     Button("RoomPower", variant="outline-gray",
                            icon="arrow-left", on_click=self.open_roompower),
                 ),
@@ -379,17 +524,31 @@ class RoomViewPage(App):
             )
 
     def photo_hero(self):
-        """Where the room's photograph goes; a placeholder until it does."""
-        return Container(
-            Column(
-                Icon("photo", size=28, weight="thin"),
-                Text("Room photo", weight="medium"),
-                Text("Placeholder — the room's photograph goes here.",
-                     variant="caption"),
-                gap=8, align="center",
-            ),
-            variant="card", padding=32,
+        """The room's photograph, chosen per room code."""
+        return Column(
+            Image(self.photo_url(self.room_code), width="100%", height=240,
+                  radius=14,
+                  alt=(self.room.get("display_name") or "Room photo")),
+            Text("Villa Monument Hotel · "
+                 + (self.room.get("display_name") or "Room"),
+                 variant="caption"),
+            gap=8, align="stretch",
         )
+
+    def photo_url(self, code):
+        photos = [
+            "https://images.unsplash.com/photo-1566073771259-6a8506099945?w=1000&q=70",
+            "https://images.unsplash.com/photo-1611892440504-42a792e24d32?w=1000&q=70",
+            "https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?w=1000&q=70",
+            "https://images.unsplash.com/photo-1590490360182-c33d57733427?w=1000&q=70",
+            "https://images.unsplash.com/photo-1631049307264-da0ec9d70304?w=1000&q=70",
+            "https://images.unsplash.com/photo-1560448204-e02f11c3d0e2?w=1000&q=70",
+        ]
+        idx = 0
+        for ch in str(code):
+            if ch >= "0" and ch <= "9":
+                idx = int(ch)
+        return photos[idx % len(photos)]
 
     def facts_card(self):
         return Container(
@@ -400,19 +559,51 @@ class RoomViewPage(App):
                     self.relay_tag(),
                     align="center", gap=10,
                 ),
-                Text(self.room.get("pitch") or "", variant="muted"),
                 FactRow("Room code", self.room.get("room_code") or "—"),
-                FactRow("Room type", self.room.get("room_type") or "—"),
+                FactRow("Type", self.room.get("room_type") or "—"),
                 FactRow("Status", self.room.get("status") or "unknown"),
-                FactRow("Area", self.room.get("area") or "—"),
                 FactRow("Controller", self.device_code or "none yet"),
                 FactRow("Connection",
                         self.device.get("connection_status") or "unknown",
                         ruled=False),
+                Divider(),
+                Row(
+                    Text("Demo twin control", variant="caption"),
+                    Spacer(),
+                    self.twin_on_button(),
+                    self.twin_off_button(),
+                    align="center", gap=8,
+                ),
                 gap=4, align="stretch",
             ),
             variant="card", padding=20,
         )
+
+    def twin_on_button(self):
+        if self.busy:
+            return Button("Turn power ON (twin)", variant="primary", size="sm",
+                          icon="bolt", disabled=True)
+        if self.device_code == "":
+            return Button("Turn power ON (twin)", variant="primary", size="sm",
+                          icon="bolt", disabled=True)
+        if self.relay == "ON":
+            return Button("Turn power ON (twin)", variant="primary", size="sm",
+                          icon="bolt", disabled=True)
+        return Button("Turn power ON (twin)", variant="primary", size="sm",
+                      icon="bolt", on_click=self.turn_on)
+
+    def twin_off_button(self):
+        if self.busy:
+            return Button("Turn power OFF (twin)", variant="outline-gray", size="sm",
+                          icon="toggle-left", disabled=True)
+        if self.device_code == "":
+            return Button("Turn power OFF (twin)", variant="outline-gray", size="sm",
+                          icon="toggle-left", disabled=True)
+        if self.relay == "OFF":
+            return Button("Turn power OFF (twin)", variant="outline-gray", size="sm",
+                          icon="toggle-left", disabled=True)
+        return Button("Turn power OFF (twin)", variant="outline-gray", size="sm",
+                      icon="toggle-left", on_click=self.turn_off)
 
     def ac_card(self):
         return Container(
@@ -426,15 +617,10 @@ class RoomViewPage(App):
                 ),
                 Row(
                     Text(self.temp_display(), variant="title"),
-                    Text("simulated air", variant="caption"),
+                    Text("simulated", variant="caption"),
                     gap=10, align="end",
                 ),
                 Text(self.ac_note(), variant="muted"),
-                Row(
-                    Icon("photo", size=14),
-                    Text("AC photo placeholder", variant="caption"),
-                    gap=6, align="center",
-                ),
                 gap=8, align="start",
             ),
             variant="card", padding=20,
@@ -450,13 +636,7 @@ class RoomViewPage(App):
                     self.tv_tag(),
                     align="center", gap=8,
                 ),
-                Text("Follows the controller relay: on while the room is"
-                     " powered, standby when it is not.", variant="muted"),
-                Row(
-                    Icon("photo", size=14),
-                    Text("TV photo placeholder", variant="caption"),
-                    gap=6, align="center",
-                ),
+                Text("On while the relay is on.", variant="muted"),
                 gap=8, align="start",
             ),
             variant="card", padding=20,
@@ -472,13 +652,7 @@ class RoomViewPage(App):
                     self.lights_tag(),
                     align="center", gap=8,
                 ),
-                Text("Follows the controller relay: lit while the room is"
-                     " powered, dark when it is not.", variant="muted"),
-                Row(
-                    Icon("photo", size=14),
-                    Text("Lights photo placeholder", variant="caption"),
-                    gap=6, align="center",
-                ),
+                Text("On while the relay is on.", variant="muted"),
                 gap=8, align="start",
             ),
             variant="card", padding=20,
@@ -488,22 +662,16 @@ class RoomViewPage(App):
         return Container(
             Column(
                 Row(
-                    Text("Where this state comes from", weight="semibold"),
+                    Text("Source", weight="semibold"),
                     Spacer(),
                     self.console_link(),
                     align="center", gap=8,
                 ),
-                Text(
-                    "The appliance states above are simulated from the"
-                    " relay the AZ3166 demo twin reports — not physical"
-                    " hardware. " + self.relay_sentence(),
-                    variant="muted",
-                ),
+                Text(self.relay_sentence(), variant="muted"),
                 FactRow("Relay", self.relay or "no report yet"),
                 FactRow("Latest report", self.last_report),
-                FactRow("Reports recorded", str(self.reports_count)),
-                FactRow("Device type",
-                        self.device.get("device_type") or "—",
+                FactRow("Reports", str(self.reports_count)),
+                FactRow("Device", self.device.get("device_type") or "—",
                         ruled=False),
                 gap=6, align="stretch",
             ),

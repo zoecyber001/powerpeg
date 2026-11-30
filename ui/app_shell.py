@@ -1,61 +1,481 @@
-"""The PegPower platform chrome.
+"""PegPower chrome: three experience areas, role-aware rail.
 
-Scaffold draws sign-in, the rail, Search, Workpeg AI, the business switcher and
-the top bar; this file only fills its slots.
-
-The rail lists every module destination. The compiler only accepts a static
-child list (no conditional or generated ``NavItem``\\ s), so the rail cannot
-hide a row per business — the gating is done one level down instead: every
-module route reads the business's ``business_modules`` table and, when the
-module is not enabled, answers with one honest sentence rather than an empty
-imitation of the page. The Overview page lists what is actually on, from the
-same table. The function re-gates every action it serves, so none of this is
-the security boundary.
+Hotel staff see hotel operations. Guests see the guest portal.
+Platform administrators see platform admin. Onboarding is offered
+until the hotel profile is complete — ordinary owners never see
+module architecture or platform internals in the rail.
 """
-from workpeg.ui import Outlet, Shell, Text, biz_url, set_color_scheme, store
+from workpeg.ui import (
+    Button, Container, Icon, Outlet, Row, Select, Shell, Spacer, State, Text,
+    biz_url, cookie, set_color_scheme, set_theme, store, Theme,
+    color_scheme, workpeg, user,
+)
 from workpeg.ui.scaffold import NavFixed, NavItem, NavSection, Scaffold
+from workpeg.ui import location, navigate, biz_url
+
+
 
 
 class AppShell(Shell):
+    role = State("")
+    experience = State("hotel")
+    view_mode = State("")
+    onboarded = State(True)
+    resolved = State(False)
 
     async def on_mount(self):
-        # Follow the device's light or dark setting, live.
-        set_color_scheme("system")
+        # This product is light-first: warm white canvas, ink text, orange accent.
+        set_color_scheme("light")
+        set_theme(Theme(
+            primary="#f2660b",
+            primary_fg="#ffffff",
+            page="#f7f5f0",
+            surface="#ffffff",
+            fg="#1f1b18",
+            muted="#7a7268",
+            border="#e8e2d9",
+            radius="14px",
+        ))
+        self.view_mode = str(cookie.get("viewMode") or "")
+        if self.view_mode in ["owner", "front_desk", "housekeeping", "maintenance", "guest"]:
+            store.demo_role = self.view_mode
+        elif self.view_mode == "platform":
+            store.demo_role = "platform_admin"
+        await self.resolve_experience()
+
+    async def resolve_experience(self):
+        """Derive rail from staff role + onboarding completion.
+
+        Role comes from this business's staff_members table matched to
+        the signed-in user. Platform admin is an explicit role, not a
+        free pass into hotel private data.
+        """
+        role = ""
+        onboarded = False
+        try:
+            all_tables = await workpeg.get_tables()
+            t_staff = None
+            t_profile = None
+            for t in all_tables:
+                t_name = t.get("name")
+                t_ns = t.get("namespace")
+                if t_name == "staff_members" or t_ns == "staff_members":
+                    t_staff = t
+                elif t_name == "hotel_profile" or t_ns == "hotel_profile":
+                    t_profile = t
+
+            if t_staff is not None:
+                rows = await workpeg.get_rows(t_staff["uuid"], limit=200)
+                email = str(user.email or "").lower()
+                name = str(user.name or "")
+                for row in rows:
+                    data = row.get("data") or {}
+                    row_email = str(data.get("email") or "").lower()
+                    if role == "" and email and row_email and email == row_email:
+                        role = str(data.get("role") or "")
+                for row in rows:
+                    data = row.get("data") or {}
+                    row_name = str(data.get("name") or "")
+                    if role == "" and name and row_name and name == row_name:
+                        role = str(data.get("role") or "")
+
+            if t_profile is not None:
+                prow = await workpeg.get_rows(t_profile["uuid"], limit=1)
+                if len(prow) > 0:
+                    flag = (prow[0].get("data") or {}).get("onboarding_complete")
+                    if flag:
+                        onboarded = True
+        except Exception:
+            role = ""
+            onboarded = False
+
+        self.onboarded = onboarded
+        mode = self.view_mode
+        if mode == "guest":
+            self.role = "guest"
+            self.experience = "guest"
+            store.demo_role = "guest"
+        elif mode == "platform":
+            self.role = "platform_admin"
+            self.experience = "platform"
+            store.demo_role = "platform_admin"
+        elif mode in ["owner", "front_desk", "housekeeping", "maintenance"]:
+            self.role = mode
+            self.experience = "hotel"
+            store.demo_role = mode
+        elif role == "platform_admin":
+            self.role = role
+            self.experience = "platform"
+        elif role == "guest":
+            self.role = role
+            self.experience = "guest"
+        else:
+            self.role = role
+            self.experience = "hotel"
+        self.resolved = True
+        cookie.set("lastExperience", self.experience)
+
+    def guess_experience(self):
+        """The rail this session belongs to, readable before any table fetch."""
+        mode = self.view_mode
+        if mode == "":
+            mode = str(cookie.get("viewMode") or "")
+        if mode == "guest":
+            return "guest"
+        if mode == "platform":
+            return "platform"
+        if mode in ["owner", "front_desk", "housekeeping", "maintenance", "hotel"]:
+            return "hotel"
+        saved = str(cookie.get("lastExperience") or "")
+        if saved in ["guest", "platform", "hotel"]:
+            return saved
+        return "hotel"
+
+    def current_experience(self):
+        if self.resolved:
+            return self.experience
+        return self.guess_experience()
+
+    def active_role(self):
+        mode = self.view_mode
+        if mode == "":
+            mode = str(cookie.get("viewMode") or "")
+        if mode in ["owner", "front_desk", "housekeeping", "maintenance"]:
+            return mode
+        return self.role
+
+    def mode_label(self):
+        exp = self.current_experience()
+        if exp == "guest":
+            return "Guest Marketplace"
+        if exp == "platform":
+            return "Platform Admin"
+        r = self.active_role()
+        if r == "front_desk":
+            return "Front Desk"
+        if r == "housekeeping":
+            return "Housekeeping"
+        if r == "maintenance":
+            return "Maintenance"
+        return "Hotel (Owner)"
+
+    def switch_mode(self, label):
+        mapping = {
+            "Hotel (Owner)": "owner",
+            "Front Desk": "front_desk",
+            "Housekeeping": "housekeeping",
+            "Maintenance": "maintenance",
+            "Guest Marketplace": "guest",
+            "Platform Admin": "platform",
+        }
+        key = mapping.get(label) or "owner"
+        cookie.set("viewMode", key)
+        self.view_mode = key
+        if key == "guest":
+            self.experience = "guest"
+            self.role = "guest"
+            store.demo_role = "guest"
+            cookie.set("lastExperience", "guest")
+            navigate(biz_url("/discover"))
+        elif key == "platform":
+            self.experience = "platform"
+            self.role = "platform_admin"
+            store.demo_role = "platform_admin"
+            cookie.set("lastExperience", "platform")
+            navigate(biz_url("/platform-admin"))
+        else:
+            self.experience = "hotel"
+            self.role = key
+            store.demo_role = key
+            cookie.set("lastExperience", "hotel")
+            if key == "front_desk":
+                navigate(biz_url("/front-desk"))
+            elif key == "housekeeping":
+                navigate(biz_url("/operations"))
+            elif key == "maintenance":
+                navigate(biz_url("/roompower"))
+            else:
+                navigate(biz_url("/"))
+
+    def mode_button(self):
+        return Select(
+            options=[
+                "Hotel (Owner)",
+                "Front Desk",
+                "Housekeeping",
+                "Maintenance",
+                "Guest Marketplace",
+                "Platform Admin",
+            ],
+            value=self.mode_label(),
+            on_change=self.switch_mode,
+            size="md",
+        )
 
     def build(self):
-        # The platform's Scaffold carries the session gate itself (and
-        # exposes the signed-in user, whose row the role gate reads).
+        # The rail comes from current_experience(), which reads the view-mode
+        # cookie before any table fetch, so the right tabs paint first and
+        # never flash the other area's navigation.
+        if self.current_experience() == "platform":
+            return Scaffold(
+                NavSection(
+                    "Platform",
+                    NavItem("Platform Admin", biz_url("/platform-admin"), icon="activity"),
+                    NavItem("Hotel Setup", biz_url("/onboarding"), icon="settings"),
+                ),
+                fixed=NavFixed(NavItem("Platform Admin", biz_url("/platform-admin"), icon="home")),
+                top_nav=Row(
+                    Text(store.page_title, weight="semibold"),
+                    Spacer(),
+                    self.mode_button(),
+                    gap=10, align="center",
+                ),
+                main=Container(
+                    Outlet(),
+                    style={
+                    # Zero intrinsic height so the box fills what the scaffold
+                    # leaves below its bar, rather than measuring that bar.
+                    # (Reading --pg-topbar-height here fed the scaffold's own
+                    # ResizeObserver back into this layout.)
+                    "contain": "size",
+                    "flex": "1 1 auto",
+                    "min-height": "0",
+                    "overflow-y": "auto",
+                    "overflow-x": "hidden",
+                    "scrollbar-gutter": "stable",
+                    "width": "100%",
+                    "padding": "22px 28px 44px 28px",
+                    "background": "radial-gradient(1100px 460px at 8% -12%, #fff4e8 0%, rgba(255,244,232,0) 62%), radial-gradient(900px 420px at 98% 0%, #eef4ff 0%, rgba(238,244,255,0) 55%), #f7f5f0",
+                },
+                ),
+            )
+        if self.current_experience() == "guest":
+            return Scaffold(
+                NavSection(
+                    "Guest",
+                    NavItem("Discover stays", biz_url("/discover"), icon="tag"),
+                    NavItem("My trips", biz_url("/trips"), icon="calendar"),
+                ),
+                fixed=NavFixed(NavItem("Discover", biz_url("/discover"), icon="home")),
+                top_nav=Row(
+                    Text(store.page_title, weight="semibold"),
+                    Spacer(),
+                    self.mode_button(),
+                    gap=10, align="center",
+                ),
+                main=Container(
+                    Outlet(),
+                    style={
+                    # Zero intrinsic height so the box fills what the scaffold
+                    # leaves below its bar, rather than measuring that bar.
+                    # (Reading --pg-topbar-height here fed the scaffold's own
+                    # ResizeObserver back into this layout.)
+                    "contain": "size",
+                    "flex": "1 1 auto",
+                    "min-height": "0",
+                    "overflow-y": "auto",
+                    "overflow-x": "hidden",
+                    "scrollbar-gutter": "stable",
+                    "width": "100%",
+                    "padding": "22px 28px 44px 28px",
+                    "background": "radial-gradient(1100px 460px at 8% -12%, #fff4e8 0%, rgba(255,244,232,0) 62%), radial-gradient(900px 420px at 98% 0%, #eef4ff 0%, rgba(238,244,255,0) 55%), #f7f5f0",
+                },
+                ),
+            )
+        if self.current_experience() == "setup":
+            return Scaffold(
+                NavSection(
+                    "Get started",
+                    NavItem("Hotel Setup", biz_url("/onboarding"), icon="settings"),
+                    NavItem("Overview", biz_url("/"), icon="layout-grid"),
+                ),
+                NavSection(
+                    "Account",
+                    NavItem("Staff & Roles", biz_url("/roles"), icon="shield-lock"),
+                ),
+                fixed=NavFixed(NavItem("Home", biz_url("/"), icon="home")),
+                top_nav=Row(
+                    Text(store.page_title, weight="semibold"),
+                    Spacer(),
+                    self.mode_button(),
+                    gap=10, align="center",
+                ),
+                main=Container(
+                    Outlet(),
+                    style={
+                    # Zero intrinsic height so the box fills what the scaffold
+                    # leaves below its bar, rather than measuring that bar.
+                    # (Reading --pg-topbar-height here fed the scaffold's own
+                    # ResizeObserver back into this layout.)
+                    "contain": "size",
+                    "flex": "1 1 auto",
+                    "min-height": "0",
+                    "overflow-y": "auto",
+                    "overflow-x": "hidden",
+                    "scrollbar-gutter": "stable",
+                    "width": "100%",
+                    "padding": "22px 28px 44px 28px",
+                    "background": "radial-gradient(1100px 460px at 8% -12%, #fff4e8 0%, rgba(255,244,232,0) 62%), radial-gradient(900px 420px at 98% 0%, #eef4ff 0%, rgba(238,244,255,0) 55%), #f7f5f0",
+                },
+                ),
+            )
+        if self.active_role() == "housekeeping":
+            return Scaffold(
+                NavSection(
+                    "Hotel Operations",
+                    NavItem("Overview", biz_url("/"), icon="layout-grid"),
+                    NavItem("Operations & Tasks", biz_url("/operations"), icon="clipboard-check"),
+                    NavItem("Activity log", biz_url("/activity"), icon="activity"),
+                ),
+                NavSection(
+                    "My work",
+                    NavItem("Staff & Roles", biz_url("/roles"), icon="shield-lock"),
+                ),
+                fixed=NavFixed(NavItem("Overview", biz_url("/"), icon="home")),
+                top_nav=Row(
+                    Text(store.page_title, weight="semibold"),
+                    Spacer(),
+                    self.mode_button(),
+                    gap=10, align="center",
+                ),
+                main=Container(
+                    Outlet(),
+                    style={
+                    # Zero intrinsic height so the box fills what the scaffold
+                    # leaves below its bar, rather than measuring that bar.
+                    # (Reading --pg-topbar-height here fed the scaffold's own
+                    # ResizeObserver back into this layout.)
+                    "contain": "size",
+                    "flex": "1 1 auto",
+                    "min-height": "0",
+                    "overflow-y": "auto",
+                    "overflow-x": "hidden",
+                    "scrollbar-gutter": "stable",
+                    "width": "100%",
+                    "padding": "22px 28px 44px 28px",
+                    "background": "radial-gradient(1100px 460px at 8% -12%, #fff4e8 0%, rgba(255,244,232,0) 62%), radial-gradient(900px 420px at 98% 0%, #eef4ff 0%, rgba(238,244,255,0) 55%), #f7f5f0",
+                },
+                ),
+            )
+        if self.active_role() == "maintenance":
+            return Scaffold(
+                NavSection(
+                    "Hotel Operations",
+                    NavItem("Overview", biz_url("/"), icon="layout-grid"),
+                    NavItem("Operations & Tasks", biz_url("/operations"), icon="clipboard-check"),
+                    NavItem("Activity log", biz_url("/activity"), icon="activity"),
+                ),
+                NavSection(
+                    "My work",
+                    NavItem("RoomPower & IoT", biz_url("/roompower"), icon="bolt"),
+                    NavItem("Staff & Roles", biz_url("/roles"), icon="shield-lock"),
+                ),
+                fixed=NavFixed(NavItem("Overview", biz_url("/"), icon="home")),
+                top_nav=Row(
+                    Text(store.page_title, weight="semibold"),
+                    Spacer(),
+                    self.mode_button(),
+                    gap=10, align="center",
+                ),
+                main=Container(
+                    Outlet(),
+                    style={
+                    # Zero intrinsic height so the box fills what the scaffold
+                    # leaves below its bar, rather than measuring that bar.
+                    # (Reading --pg-topbar-height here fed the scaffold's own
+                    # ResizeObserver back into this layout.)
+                    "contain": "size",
+                    "flex": "1 1 auto",
+                    "min-height": "0",
+                    "overflow-y": "auto",
+                    "overflow-x": "hidden",
+                    "scrollbar-gutter": "stable",
+                    "width": "100%",
+                    "padding": "22px 28px 44px 28px",
+                    "background": "radial-gradient(1100px 460px at 8% -12%, #fff4e8 0%, rgba(255,244,232,0) 62%), radial-gradient(900px 420px at 98% 0%, #eef4ff 0%, rgba(238,244,255,0) 55%), #f7f5f0",
+                },
+                ),
+            )
+        if self.active_role() == "front_desk":
+            return Scaffold(
+                NavSection(
+                    "Hotel Operations",
+                    NavItem("Overview", biz_url("/"), icon="layout-grid"),
+                    NavItem("Front Desk", biz_url("/front-desk"), icon="building"),
+                    NavItem("Reservations", biz_url("/bookings"), icon="calendar"),
+                ),
+                NavSection(
+                    "Desk tools",
+                    NavItem("QuickPass Identity", biz_url("/quickpass"), icon="id-badge"),
+                    NavItem("Staff & Roles", biz_url("/roles"), icon="shield-lock"),
+                ),
+                fixed=NavFixed(NavItem("Overview", biz_url("/"), icon="home")),
+                top_nav=Row(
+                    Text(store.page_title, weight="semibold"),
+                    Spacer(),
+                    self.mode_button(),
+                    gap=10, align="center",
+                ),
+                main=Container(
+                    Outlet(),
+                    style={
+                    # Zero intrinsic height so the box fills what the scaffold
+                    # leaves below its bar, rather than measuring that bar.
+                    # (Reading --pg-topbar-height here fed the scaffold's own
+                    # ResizeObserver back into this layout.)
+                    "contain": "size",
+                    "flex": "1 1 auto",
+                    "min-height": "0",
+                    "overflow-y": "auto",
+                    "overflow-x": "hidden",
+                    "scrollbar-gutter": "stable",
+                    "width": "100%",
+                    "padding": "22px 28px 44px 28px",
+                    "background": "radial-gradient(1100px 460px at 8% -12%, #fff4e8 0%, rgba(255,244,232,0) 62%), radial-gradient(900px 420px at 98% 0%, #eef4ff 0%, rgba(238,244,255,0) 55%), #f7f5f0",
+                },
+                ),
+            )
         return Scaffold(
             NavSection(
-                "PegPower Core",
-                NavItem("Overview", biz_url("/"), icon="layout-grid",
-                        ),
+                "Hotel Operations",
+                NavItem("Overview", biz_url("/"), icon="layout-grid"),
+                NavItem("Front Desk", biz_url("/front-desk"), icon="building"),
+                NavItem("Reservations", biz_url("/bookings"), icon="calendar"),
+                NavItem("Operations & Tasks", biz_url("/operations"), icon="clipboard-check"),
+                NavItem("Activity log", biz_url("/activity"), icon="activity"),
             ),
             NavSection(
-                "Modules",
-                NavItem("Commerce", biz_url("/ecommerce/reservations"),
-                        icon="credit-card"),
-                NavItem("QuickPass", biz_url("/quickpass"), icon="id-badge"),
-                NavItem("Guest Experience & Ops",
-                        biz_url("/m/guesthub"),
-                        icon="sparkles"),
-                NavItem("RoomPower", biz_url("/roompower"),
-                        icon="bolt"),
+                "Modules & Tech",
+                NavItem("RoomPower & IoT", biz_url("/roompower"), icon="bolt"),
+                NavItem("QuickPass Identity", biz_url("/quickpass"), icon="id-badge"),
+                NavItem("Staff & Roles", biz_url("/roles"), icon="shield-lock"),
             ),
-            NavSection(
-                "Operations",
-                NavItem("Front desk", biz_url("/front-desk"),
-                        icon="building"),
-                NavItem("Roles", biz_url("/roles"), icon="shield-lock"),
+            fixed=NavFixed(
+                NavItem("Overview", biz_url("/"), icon="home"),
+                NavItem("Hotel Setup", biz_url("/onboarding"), icon="settings"),
             ),
-            NavSection(
-                "Customer experience",
-                NavItem("Marketplace", biz_url("/marketplace"),
-                        icon="tag"),
-                NavItem("My bookings", biz_url("/customer/bookings"),
-                        icon="calendar"),
+            top_nav=Row(
+                Text(store.page_title, weight="semibold"),
+                Spacer(),
+                self.mode_button(),
+                gap=10, align="center",
             ),
-            fixed=NavFixed(NavItem("Home", biz_url("/"), icon="home")),
-            top_nav=Text(store.page_title, weight="semibold"),
-            main=Outlet(),
+            main=Container(
+                Outlet(),
+                style={
+                    # Zero intrinsic height so the box fills what the scaffold
+                    # leaves below its bar, rather than measuring that bar.
+                    # (Reading --pg-topbar-height here fed the scaffold's own
+                    # ResizeObserver back into this layout.)
+                    "contain": "size",
+                    "flex": "1 1 auto",
+                    "min-height": "0",
+                    "overflow-y": "auto",
+                    "overflow-x": "hidden",
+                    "scrollbar-gutter": "stable",
+                    "width": "100%",
+                    "padding": "22px 28px 44px 28px",
+                    "background": "radial-gradient(1100px 460px at 8% -12%, #fff4e8 0%, rgba(255,244,232,0) 62%), radial-gradient(900px 420px at 98% 0%, #eef4ff 0%, rgba(238,244,255,0) 55%), #f7f5f0",
+                },
+            ),
         )

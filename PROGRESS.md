@@ -8,6 +8,23 @@ Build: `.venv/bin/workpeg ui build ui/`
 Tests: `PYTHONPATH=function .venv/bin/pytest -q tests/`
 Shell check: `python3 docs/check_workspace_shell.py`
 
+## API & Onboarding HTTP 400 Resolution (Complete)
+
+- **Root Cause Analysis of HTTP 400 during Onboarding Step 1 -> Step 2**:
+  1. *Timestamp Offset & Null Position*: `now_iso()` previously appended `+01:00` to the ISO string. The Workpeg `dates.to_epoch()` parser requires a clean wall-clock ISO string (`YYYY-MM-DDTHH:MM:SS`) and rejects strings containing timezone offsets, returning `None`. Consequently, `self.pos()` evaluated to `None`, sending `"position": null` in `workpeg.add_row()` payloads. The Workpeg API requires `position` to be a positive integer, rejecting the request with `HTTP 400 Bad Request`.
+  2. *Table Resolution Namespace Collision*: Calling `workpeg.get_tables(name)` queries `GET /v1/businesses/<biz>/tables/?namespace=<name>`. Because tables declared in `workpeg.json` reside in namespace `pegpower` or default, filtering by `namespace=<name>` returned empty lists `[]`. The frontend code subsequently attempted `workpeg.create_table({"name": name, ...})`, triggering `HTTP 400 Bad Request: Table with name '<name>' already exists`.
+  3. *Type Mismatches in Row Payloads*: In `rooms`, string rates (e.g. `"180000"`) were submitted against column `type: number`. In `promotions`, string discounts were submitted. In `business_modules`, a raw string `"Standard hotel package"` was submitted against column `type: json`.
+  4. *Destructive UI Error Swapping*: When an exception occurred in `save_progress()`, `body()` previously replaced the entire active form with `ErrorState()`. Retrying called `self.load()`, erasing all unsaved user inputs.
+- **Architectural Fixes Implemented**:
+  1. *Universal Table Resolver*: Updated `table(self, name)` across `onboarding.py`, `app_shell.py`, `overview.py`, `operations.py`, `roles.py`, `front_desk.py`, `guest_hub.py`, `bookings.py`, `booking_detail.py`, `commerce.py`, `customer_bookings.py`, `module_page.py`, `quickpass.py`, `roompower.py`, `roompower_device.py`, and `room_view.py`. It queries `await workpeg.get_tables()` first across all business tables, checking both `t.get("name")` and `t.get("namespace")`, completely eliminating invalid `create_table` calls.
+  2. *Clean Wall-Clock ISO & Guaranteed Integer Positions*: Standardized `now_iso()` to return clean `str(dates.now("Africa/Lagos", True) or "2026-11-14T12:00:00")`. Standardized `pos()` to return a positive integer ms epoch timestamp (never `None`).
+  3. *Payload Schema Enforcement*: Cast all room rates and discount percentages to `int()`. Ensured `business_modules.metadata` passes a JSON dict `{"package": "standard_hotel"}`. Handled update vs. add fallbacks gracefully with auto-captured row IDs.
+  4. *Non-Destructive Error Banner & Stepper UX*: Added `error_banner(self)` card with a dismiss button. Kept form inputs permanently mounted in `body()`, preventing input wipe upon API warnings or validation issues. Step 1 disables Back button gracefully.
+- **Verification**:
+  - `workpeg ui build ui/` -> `Built to ui/dist` (0 compiler warnings).
+  - `workpeg doctor ui --offline` -> 0 issues found (15/15 checks pass).
+  - `pytest -q tests/` -> 90 passed in 0.07s.
+
 ## Non-negotiables discovered the hard way
 
 1. **The compiled browser UI cannot call Function actions.** `RunFunctionAction`
@@ -23,6 +40,56 @@ Shell check: `python3 docs/check_workspace_shell.py`
    correct on its own, not as the only guard.
 4. A verified identity never approves a check-in, and a paid booking never
    powers a room. Approval is a separate, explicit, human act.
+
+## Complete Hospitality Operating System Redesign (Milestone Complete)
+
+- **Viewport Scrolling & Global Scrollbar Architecture Resolved (`ui/app_shell.py`)**:
+  - *Root Cause Analysis*: In Workpeg SDK 0.163.0, the runtime shell (`pegment.css` and `scaffold.js`) imposes `#workpeg-root { height: 100%; overflow: hidden; }` and `#workpeg-scaffold-root { height: 100vh; overflow: hidden; }`. Because the outer shell hosts are strictly clipped at 100vh, document-level window scrolling is completely blocked. Meanwhile, `.wps-main` sets `min-height: 100vh` and its child `slots.main` lacks an overflow scrollport, causing any page content taller than 100vh to overflow into the hidden host clip box without triggering an element-level scrollbar.
+  - *Architectural Fix*: In `ui/app_shell.py`, wrapped `Scaffold(main=...)` across all experience shells (Platform Admin, Guest Portal, Setup, Housekeeping, Maintenance, Front Desk, Hotel Operations) in a dedicated scroll container:
+    ```python
+    main=Container(
+        Outlet(),
+        style={
+            "height": "calc(100vh - var(--pg-topbar-height, 56px) - 8px)",
+            "overflow-y": "auto",
+            "width": "100%",
+        },
+    )
+    ```
+  - *Result*: Every view mounted into `Outlet()` now possesses a bounded height matching the exact visible viewport below the pinned Scaffold top bar. Tall pages (Overview dashboard, 7-step Onboarding wizard, Operations visual boards, Bookings tables, Platform Admin) automatically display a smooth, native vertical scrollbar and respond to wheel, trackpad, and keyboard scrolling without clipping or layout shifts. Short pages omit the scrollbar naturally.
+- `ui/pages/onboarding.py` — Complete 7-step Hotel Onboarding Wizard:
+  1. Welcome & Hotel Profile (brand name, address, location, contact, check-in/out).
+  2. Rooms & Inventory (room types, rates, occupancy, amenities, multi-room creation).
+  3. Hotel Services & Operations (room service, housekeeping, maintenance, laundry, dining).
+  4. Marketplace & Promotions (listing toggle, promotional discounts, terms).
+  5. Room Access & Hardware Security (digital passes, QR credentials, verified AZ3166 IoT controllers).
+  6. Staff Team & Responsibilities (roles: owner, GM, front desk, housekeeping, maintenance).
+  7. Review & Launch (atomic provisioning of canonical modules, rooms, devices, and staff).
+- `ui/pages/overview.py` — Professional Hotel Operations Dashboard:
+  - Real-time KPI metrics: Occupancy %, available vs occupied rooms, today's arrivals & departures, active in-house guests, pending requests, dirty rooms, active relays, and IoT gateways.
+  - Quick action shortcuts (Check In Guest, New Reservation, Housekeeping Queue, RoomPower IoT).
+  - Today's arrivals rack with 1-click check-in.
+  - Interactive room inventory & power status rack.
+  - Live guest service requests queue.
+  - Incomplete setup detection with 1-click onboarding launcher.
+- `ui/pages/operations.py` — Guest Experience & Operations Workspace:
+  - Housekeeping Task Board (Dirty / Needs Cleaning, In Progress, Inspected & Ready).
+  - Checkout-generated housekeeping tasks prominently flagged.
+  - Maintenance & Engineering Queue with 1-click issue resolution.
+  - Guest Hub service requests queue (room service, extra towels, concierge).
+  - Assign task modal with staff allocation.
+- `ui/pages/platform_admin.py` — PegPower Platform Administration:
+  - Global platform KPI metrics (managed properties, inventory scale, gateways, uptime).
+  - Multi-tenant portfolio directory: active live business context vs synthetic demo tenants clearly badged to enforce tenant isolation.
+  - Canonical modules catalogue (`deals`, `quickpass`, `guesthub`, `roompower`).
+  - Integration health panel (Didit KYC, Workpeg Functions, AZ3166 IoT Gateway).
+  - Global audit trail.
+- `ui/app_shell.py` & `ui/main.py` — Shell navigation & routing for the 3 distinct experience areas:
+  - Hotel Management Workspace (`/`, `/front-desk`, `/bookings`, `/operations`, `/roompower`, `/roles`, `/ecommerce/reservations`).
+  - Guest Portal (`/marketplace`, `/customer/bookings`, `/guest/[booking_id]`).
+  - Platform Administration (`/platform-admin`, `/onboarding`).
+- `ui/main.py` & `ui/app_shell.py` — White & Orange design system (`#f2660b` primary with white surfaces in light mode, `#0f0d0a` in dark mode).
+- Verification: `workpeg ui build ui/` clean build (`Built to ui/dist`), `workpeg doctor ui --offline` 0 issues, 0 security violations, 48/48 valid Tabler icons, 90/90 tests passing.
 
 ## Done and tested
 

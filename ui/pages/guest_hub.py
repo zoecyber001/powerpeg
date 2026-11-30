@@ -16,16 +16,17 @@ from workpeg.ui import (
     App, State, Padding, Column, Row, Container, Text, Button, Input, TextInput,
     Select, Table, TableHeader, TableCell, TableRow, Tag, Divider, Icon,
     Spacer, dates, route, biz_url, navigate, set_title, store, workpeg, toast,
+    on_table_change,
 )
 
 from components import (
-
-
     EmptyState,
     ErrorState,
     FactRow,
     LoadingState,
     PageHeader,
+    PowerTag,
+    RecordTag,
     StatCard,
 )
 
@@ -46,9 +47,20 @@ class GuestHubPage(App):
     sending = State(False)
 
     async def on_mount(self):
-        store.page_title = "Guest hub"
+        if store.page_title != "Guest hub":
+            store.page_title = "Guest hub"
         set_title("Guest hub")
+        on_table_change(self.on_live_change)
         await self.load()
+
+    async def on_live_change(self, event):
+        if not self.sending and not self.loading:
+            booking_id = route.booking_id
+            if booking_id:
+                await self.read_stay(booking_id)
+                if self.found:
+                    await self.read_power()
+                    await self.read_requests(booking_id)
 
     async def table(self, name):
         """This business's table with that name, created if absent.
@@ -72,19 +84,46 @@ class GuestHubPage(App):
             {"id": "created_at", "name": "created_at", "type": "datetime", "position": 9000},
             {"id": "updated_at", "name": "updated_at", "type": "datetime", "position": 10000},
         ]
-        tables = await workpeg.get_tables(name)
-        if len(tables) > 0:
-            return tables[0]
+        try:
+            all_tables = await workpeg.get_tables()
+            for t in all_tables:
+                store.tables[str(store.business) + ":" + str(t.get("name"))] = t
+                if t.get("namespace"):
+                    store.tables[str(store.business) + ":" + str(t.get("namespace"))] = t
+                if t.get("name") == name or t.get("namespace") == name:
+                    return t
+        except Exception:
+            pass
+
+        try:
+            tables = await workpeg.get_tables(name)
+            if len(tables) > 0:
+                return tables[0]
+        except Exception:
+            pass
+
         definition = defs.get(name)
         if definition is None:
             return None
-        return await workpeg.create_table({
-            "name": name,
-            "namespace": name,
-            "permission": "760",
-            "columns": definition,
-        })
+
+        try:
+            return await workpeg.create_table({
+                "name": name,
+                "namespace": name,
+                "permission": "760",
+                "columns": definition,
+            })
+        except Exception:
+            try:
+                again = await workpeg.get_tables()
+                for t in again:
+                    if t.get("name") == name or t.get("namespace") == name:
+                        return t
+            except Exception:
+                pass
+            return None
     async def load(self):
+        store.rows = {}
         self.loading = True
         self.error = ""
         try:
@@ -101,7 +140,7 @@ class GuestHubPage(App):
                     await self.read_power()
                     await self.read_requests(booking_id)
         except Exception as e:
-            self.error = e.message
+            self.error = str(e)
         self.loading = False
 
     async def read_stay(self, booking_id):
@@ -171,7 +210,15 @@ class GuestHubPage(App):
         return await workpeg.get_rows(table["uuid"], limit=500)
 
     def now_iso(self):
-        return str(dates.now("Africa/Lagos", True) or "") + "+01:00"
+        return str(dates.now("Africa/Lagos", True) or "2026-11-14T12:00:00")
+
+    def pos(self):
+        ms = dates.to_epoch(dates.now("Africa/Lagos", True))
+        if ms is not None and ms > 0:
+            sec = int(ms / 1000)
+            if sec > 0 and sec < 2000000000:
+                return sec
+        return 1000
 
     def stamp(self, value):
         if not value:
@@ -207,7 +254,7 @@ class GuestHubPage(App):
             else:
                 await workpeg.add_row(table["uuid"], {
                     "data": {
-                        "request_id": "SR-" + str(dates.to_epoch(now)),
+                        "request_id": "SR-" + str(self.pos()),
                         "booking_id": self.booking.get("booking_id") or "",
                         "room_code": self.booking.get("room_code") or "",
                         "guest_label": self.booking.get("guest_label")
@@ -218,13 +265,13 @@ class GuestHubPage(App):
                         "created_at": now,
                         "updated_at": now,
                     },
-                    "position": dates.to_epoch(now),
+                    "position": self.pos(),
                 })
                 self.detail = ""
                 toast("Request sent to the front desk", kind="success")
                 await self.load()
         except Exception as e:
-            toast(e.message, kind="danger")
+            toast(str(e), kind="danger")
         self.sending = False
 
     async def retry(self):
@@ -288,12 +335,12 @@ class GuestHubPage(App):
             FactRow("Room", Text(self.booking.get("room_code") or "—")),
             FactRow("Arrive", Text(self.booking.get("start_display") or "—")),
             FactRow("Leave", Text(self.booking.get("end_display") or "—")),
-            FactRow("Booking", Tag(self.booking.get("booking_status") or "—")),
-            FactRow("Payment", Tag(self.payment.get("payment_status") or "unpaid")),
+            FactRow("Booking", RecordTag(self.booking.get("booking_status") or "—")),
+            FactRow("Payment", RecordTag(self.payment.get("payment_status") or "unpaid")),
             Divider(),
             Row(Icon("shield-check"), Text("Identity check", weight="semibold"),
                 align="center", gap=8),
-            FactRow("Status", Tag(self.verification.get("status") or "not started")),
+            FactRow("Status", RecordTag(self.verification.get("status") or "not started")),
             FactRow("Provider", Text(self.verification.get("provider") or "—",
                                      variant="muted")),
             FactRow("Provider says",
@@ -307,6 +354,8 @@ class GuestHubPage(App):
     def power_card(self):
         return Column(
             Row(Icon("bolt"), Text("Room power", weight="semibold"),
+                Spacer(),
+                PowerTag(self.power.get("relay") or "off"),
                 align="center", gap=8),
             Text(self.power_label(), variant="h3"),
             FactRow("Controller", Text(self.power.get("device") or "unassigned")),
@@ -376,6 +425,6 @@ class GuestHubPage(App):
                 TableCell(Text(r["category"], weight="medium")),
                 TableCell(Text(r["detail"], variant="muted")),
                 TableCell(Text(r["created"], variant="muted")),
-                TableCell(Tag(r["status"])),
+                TableCell(RecordTag(r["status"])),
             ) for r in self.requests],
         )

@@ -56,7 +56,8 @@ class RoomPowerDevicePage(App):
     pending_id = State("")
 
     async def on_mount(self):
-        store.page_title = "AZ3166 twin"
+        if store.page_title != "AZ3166 twin":
+            store.page_title = "AZ3166 twin"
         set_title("AZ3166 twin")
         await self.load()
 
@@ -132,19 +133,46 @@ class RoomPowerDevicePage(App):
             {"id": "authorised_reason", "name": "authorised_reason", "type": "text", "position": 11000},
             {"id": "updated_at", "name": "updated_at", "type": "datetime", "position": 12000},
         ]
-        tables = await workpeg.get_tables(name)
-        if len(tables) > 0:
-            return tables[0]
+        try:
+            all_tables = await workpeg.get_tables()
+            for t in all_tables:
+                store.tables[str(store.business) + ":" + str(t.get("name"))] = t
+                if t.get("namespace"):
+                    store.tables[str(store.business) + ":" + str(t.get("namespace"))] = t
+                if t.get("name") == name or t.get("namespace") == name:
+                    return t
+        except Exception:
+            pass
+
+        try:
+            tables = await workpeg.get_tables(name)
+            if len(tables) > 0:
+                return tables[0]
+        except Exception:
+            pass
+
         definition = defs.get(name)
         if definition is None:
             return None
-        return await workpeg.create_table({
-            "name": name,
-            "namespace": name,
-            "permission": "760",
-            "columns": definition,
-        })
+
+        try:
+            return await workpeg.create_table({
+                "name": name,
+                "namespace": name,
+                "permission": "760",
+                "columns": definition,
+            })
+        except Exception:
+            try:
+                again = await workpeg.get_tables()
+                for t in again:
+                    if t.get("name") == name or t.get("namespace") == name:
+                        return t
+            except Exception:
+                pass
+            return None
     async def load(self):
+        store.rows = {}
         self.loading = True
         self.error = ""
         self.enabled = True
@@ -162,7 +190,7 @@ class RoomPowerDevicePage(App):
                 await self.read_grant()
             self.judge()
         except Exception as e:
-            self.error = e.message
+            self.error = str(e)
         self.loading = False
 
     async def read_device(self):
@@ -387,7 +415,7 @@ class RoomPowerDevicePage(App):
             }
             await workpeg.add_row(table["uuid"], {
                 "data": row,
-                "position": dates.to_epoch(stamp),
+                "position": self.pos(),
             })
             self.action_note = ("Queued " + command + " as " + code
                                 + ". The room stays as it is until the twin"
@@ -395,7 +423,7 @@ class RoomPowerDevicePage(App):
             toast(command + " queued")
             await self.reload()
         except Exception as e:
-            self.action_error = e.message
+            self.action_error = str(e)
         self.busy = False
 
     async def power_on(self):
@@ -435,13 +463,13 @@ class RoomPowerDevicePage(App):
             }
             await workpeg.add_row(table["uuid"], {
                 "data": row,
-                "position": dates.to_epoch(stamp),
+                "position": self.pos(),
             })
             self.action_note = "The twin reported relay " + relay + "."
             toast("Twin reported " + relay)
             await self.reload()
         except Exception as e:
-            self.action_error = e.message
+            self.action_error = str(e)
         self.busy = False
 
     async def report_on(self):
@@ -462,7 +490,7 @@ class RoomPowerDevicePage(App):
                 await self.read_grant()
             self.judge()
         except Exception as e:
-            self.error = e.message
+            self.error = str(e)
         self.loading = False
 
     def retry(self):
@@ -473,7 +501,15 @@ class RoomPowerDevicePage(App):
 
 
     def now_iso(self):
-        return str(dates.now("Africa/Lagos", True) or "") + "+01:00"
+        return str(dates.now("Africa/Lagos", True) or "2026-11-14T12:00:00")
+
+    def pos(self):
+        ms = dates.to_epoch(dates.now("Africa/Lagos", True))
+        if ms is not None and ms > 0:
+            sec = int(ms / 1000)
+            if sec > 0 and sec < 2000000000:
+                return sec
+        return 1000
 
     def freshness_tag(self):
         """The report's age, coloured: green fresh, red once it has gone cold."""

@@ -22,13 +22,33 @@ class CustomerBookingsPage(App):
     stays = State([])
 
     async def on_mount(self):
-        store.page_title = "My bookings"
+        if store.page_title != "My bookings":
+            store.page_title = "My bookings"
         set_title("My bookings")
         await self.load()
 
     # ── reading ──────────────────────────────────────────────────────────
 
     async def table(self, name):
+        key = str(store.business) + ":" + name
+        found = store.tables.get(key)
+        if found is not None:
+            return found
+        looked_up = await self.table_uncached(name)
+        if looked_up is not None:
+            store.tables[key] = looked_up
+        return looked_up
+
+    async def read_rows(self, table_uuid, limit):
+        key = str(store.business) + ":rows:" + str(table_uuid) + ":" + str(limit)
+        cached = store.rows.get(key)
+        if cached is not None:
+            return cached
+        rows = await workpeg.get_rows(table_uuid, limit=limit)
+        store.rows[key] = rows
+        return rows
+
+    async def table_uncached(self, name):
         """This business's table with that name, created if absent.
 
         Found by the table's own namespace label (get_tables filters
@@ -46,19 +66,46 @@ class CustomerBookingsPage(App):
             {"id": "end_at", "name": "end_at", "type": "datetime", "position": 5000, "required": True},
             {"id": "booking_status", "name": "booking_status", "type": "text", "position": 6000},
         ]
-        tables = await workpeg.get_tables(name)
-        if len(tables) > 0:
-            return tables[0]
+        try:
+            all_tables = await workpeg.get_tables()
+            for t in all_tables:
+                store.tables[str(store.business) + ":" + str(t.get("name"))] = t
+                if t.get("namespace"):
+                    store.tables[str(store.business) + ":" + str(t.get("namespace"))] = t
+                if t.get("name") == name or t.get("namespace") == name:
+                    return t
+        except Exception:
+            pass
+
+        try:
+            tables = await workpeg.get_tables(name)
+            if len(tables) > 0:
+                return tables[0]
+        except Exception:
+            pass
+
         definition = defs.get(name)
         if definition is None:
             return None
-        return await workpeg.create_table({
-            "name": name,
-            "namespace": name,
-            "permission": "760",
-            "columns": definition,
-        })
+
+        try:
+            return await workpeg.create_table({
+                "name": name,
+                "namespace": name,
+                "permission": "760",
+                "columns": definition,
+            })
+        except Exception:
+            try:
+                again = await workpeg.get_tables()
+                for t in again:
+                    if t.get("name") == name or t.get("namespace") == name:
+                        return t
+            except Exception:
+                pass
+            return None
     async def load(self):
+        store.rows = {}
         self.loading = True
         self.error = ""
         try:
@@ -67,7 +114,7 @@ class CustomerBookingsPage(App):
             lines = []
             table = await self.table("bookings")
             if table is not None:
-                rows = await workpeg.get_rows(table["uuid"], limit=200)
+                rows = await self.read_rows(table["uuid"], 200)
                 for row in rows[::-1]:
                     data = row.get("data") or {}
                     room = rooms.get(data.get("room_code") or "") or {}
@@ -85,7 +132,7 @@ class CustomerBookingsPage(App):
                     })
             self.stays = lines
         except Exception as e:
-            self.error = e.message
+            self.error = str(e)
         self.loading = False
 
     async def read_map(self, name, key):
@@ -93,7 +140,7 @@ class CustomerBookingsPage(App):
         table = await self.table(name)
         if table is None:
             return out
-        for row in await workpeg.get_rows(table["uuid"], limit=300):
+        for row in await self.read_rows(table["uuid"], 300):
             data = row.get("data") or {}
             value = data.get(key)
             if value:
