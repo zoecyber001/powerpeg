@@ -1,0 +1,6 @@
+
+# ytb-research-skills
+tools/.env
+research/*
+!research/.gitkeep
+.venv/

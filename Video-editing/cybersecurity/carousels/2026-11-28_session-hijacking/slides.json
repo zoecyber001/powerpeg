@@ -1,0 +1,36 @@
+{
+  "handle": "@zoecyber001",
+  "series": "Threat brief",
+  "slides": [
+    {
+      "headline": "What is session hijacking?",
+      "body": "How someone gets into your account without your password or 2FA."
+    },
+    {
+      "tag": "How logins work",
+      "headline": "Your browser keeps a digital wristband.",
+      "body": "When you sign in, a website hands your browser a small file called a session cookie.\n\nAs long as your browser holds that file, the site lets you stay logged in without asking for your password again."
+    },
+    {
+      "tag": "The bypass",
+      "headline": "Copy the cookie, skip the login.",
+      "body": "If an attacker steals that session cookie from your device, they paste it into their own browser.\n\nThe site thinks they are already you. No password prompt. No 2FA alert."
+    },
+    {
+      "tag": "How it happens",
+      "headline": "Where stolen cookies actually come from.",
+      "body": "Cracked apps or games that quietly run infostealers in the background.\n\nShady browser extensions you forgot you installed, or fake files sent over DMs."
+    },
+    {
+      "tag": "Early warning",
+      "headline": "How to spot it before you lose the account.",
+      "body": "Check your active sessions in account settings for cities or devices you do not recognize.\n\nWatch for actions or security emails you never triggered, even with 2FA turned on."
+    },
+    {
+      "tag": "60-second fix",
+      "headline": "Treat active sessions like passwords.",
+      "body": "Hit \"Log out of all devices\" the moment anything looks off. That kills stolen cookies immediately.\n\nRemove unused browser extensions and skip cracked downloads. Stay boring with what you install.",
+      "note": "Follow @zoecyber001 for plain-English security briefs."
+    }
+  ]
+}

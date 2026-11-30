@@ -6,7 +6,7 @@ until the hotel profile is complete — ordinary owners never see
 module architecture or platform internals in the rail.
 """
 from workpeg.ui import (
-    Button, Container, Icon, Outlet, Row, Select, Shell, Spacer, State, Text,
+    Button, Column, Container, Icon, Outlet, Row, Select, Shell, Spacer, State, Text,
     biz_url, cookie, set_color_scheme, set_theme, store, Theme,
     color_scheme, workpeg, user,
 )
@@ -52,6 +52,7 @@ class AppShell(Shell):
         """
         role = ""
         onboarded = False
+        has_staff = False
         try:
             all_tables = await workpeg.get_tables()
             t_staff = None
@@ -66,8 +67,20 @@ class AppShell(Shell):
 
             if t_staff is not None:
                 rows = await workpeg.get_rows(t_staff["uuid"], limit=200)
+                has_staff = len(rows) > 0
                 email = str(user.email or "").lower()
                 name = str(user.name or "")
+                if email == "" and name == "":
+                    # The shell mounts before the scaffold's session lookup
+                    # resolves, so read the signed-in user directly rather
+                    # than mistaking an owner for a visitor (or vice versa).
+                    try:
+                        me = await workpeg.get_protected("/v1/users/me/")
+                        email = str((me or {}).get("email") or "").lower()
+                        name = str((me or {}).get("name") or "")
+                    except Exception:
+                        email = ""
+                        name = ""
                 for row in rows:
                     data = row.get("data") or {}
                     row_email = str(data.get("email") or "").lower()
@@ -108,6 +121,12 @@ class AppShell(Shell):
             self.experience = "platform"
         elif role == "guest":
             self.role = role
+            self.experience = "guest"
+        elif role == "" and has_staff and email != "":
+            # Signed in, on the business page, but not on its staff list: this
+            # is a customer. Defaulting them to the hotel rail let a guest open
+            # (and be enrolled into) hotel operations just by visiting /.
+            self.role = "guest"
             self.experience = "guest"
         else:
             self.role = role
@@ -197,6 +216,61 @@ class AppShell(Shell):
             else:
                 navigate(biz_url("/"))
 
+    def guest_tail(self):
+        """The part of the URL after /b/<business_id>, e.g. /front-desk."""
+        path = str(location.pathname or "")
+        if path[:3] == "/b/":
+            rest = path[3:]
+        elif path[:1] == "/":
+            rest = path[1:]
+        else:
+            rest = path
+        if "/" not in rest:
+            return "/"
+        return rest[rest.index("/"):]
+
+    def guest_route_allowed(self):
+        """Guest routes only. The rail hides hotel pages, but a typed URL
+        (or an old link) still reaches them, so the shell gates the outlet."""
+        tail = self.guest_tail()
+        if tail in ["/discover", "/marketplace", "/trips"]:
+            return True
+        head = tail[:6]
+        if head == "/stay/" or head == "/book/":
+            return True
+        return tail[:7] == "/guest/"
+
+    def open_discover(self):
+        # The shell only repaints when the store changes, so set the title the
+        # top bar reads: that rebuild re-evaluates the gate against the new
+        # path instead of leaving this notice on screen.
+        navigate(biz_url("/discover"))
+        store.page_title = "Discover stays"
+
+    def guest_blocked(self):
+        return Container(
+            Column(
+                Text("This area is for hotel staff", variant="title"),
+                Text("You're browsing as a guest, so hotel operations stay out of reach. "
+                     "Discover stays and manage your trips from here."),
+                Button("Discover stays", variant="primary", on_click=self.open_discover),
+                gap=12,
+                align="start",
+            ),
+            style={
+                "display": "flex",
+                "flex-direction": "column",
+                "gap": "12px",
+                "align-items": "flex-start",
+                "max-width": "560px",
+                "margin-top": "48px",
+                "padding": "28px",
+                "background": "#ffffff",
+                "border": "1px solid #e8e2d9",
+                "border-radius": "14px",
+            },
+        )
+
     def mode_button(self):
         return Select(
             options=[
@@ -264,7 +338,7 @@ class AppShell(Shell):
                     gap=10, align="center",
                 ),
                 main=Container(
-                    Outlet(),
+                    Outlet() if self.guest_route_allowed() else self.guest_blocked(),
                     style={
                     # Zero intrinsic height so the box fills what the scaffold
                     # leaves below its bar, rather than measuring that bar.
