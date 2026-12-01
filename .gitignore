@@ -65,6 +65,15 @@ Thumbs.db
 # Local browser-verification scratch (see docs §14.6.1)
 .tmp-ui-harness/
 
+# Agent chat / session transcripts: keep them out of the repo. They are full
+# of real request context and have carried live tokens before.
+freebuff-chat-*.md
+session-*.md
+*.transcript.md
+
+# Local chat exports and scratch dumps
+chat-export*/
+
 # Local demo material and backups, not part of the deliverable
 unslop/
 screenshots/
