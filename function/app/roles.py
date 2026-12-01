@@ -5,19 +5,16 @@ hospitality roles, named permissions, and one matrix. ``main()`` consults the
 matrix before every mutating action it serves, and refuses under-privileged
 and unidentified callers loudly.
 
-How the caller's role travels
------------------------------
-An action call states its role in the payload's ``actor_role`` field. The
-function cannot know the caller itself (a save hook carries no person), so
-identification is declarative and the refusal is on the record: a caller that
-names no role is refused, not silently promoted. The workspace UI derives its
-own copy of the role from this business's ``staff_members`` table — matched on
-the signed-in user — and sends it with every call; a person not on the staff
-list has no staff role.
+How the caller's role is established
+------------------------------------
+``main()`` asks :mod:`app.identity`, which reads the person the platform names
+on the call context and matches them to this business's ``staff_members`` row.
+A payload may not name its own role: ``actor_role`` in the data is ignored,
+because the caller controls it. A missing identity, an unreadable staff list
+or a person who is not on it is refused — never promoted.
 
-Honest limitation: browser-supplied ``actor_role`` is defence-in-depth only
-when hooks/UI also gate on ``staff_members``. Prefer matching the signed-in
-identity server-side when the platform provides it on the call context.
+The workspace UI derives its copy of the role from the same table for what it
+paints; it is a convenience, not the control.
 
 Hooks are the platform's own saves: they carry no actor by design and are not
 gated here.
@@ -199,16 +196,21 @@ def permission_for_action(action: str) -> str | None:
     return ACTION_PERMISSIONS.get(str(action or ""))
 
 
-def refuse(action: str, role: Any) -> dict[str, Any]:
-    """The loud refusal main() returns for a privileged action."""
+def refuse(action: str, role: Any, source: str = "") -> dict[str, Any]:
+    """The loud refusal main() returns for a privileged action.
+
+    *source* says where the role came from (or why there was none), so a
+    refusal in the logs explains itself instead of looking like a bug.
+    """
     permission = permission_for_action(action) or "unknown"
     named = normalize_role(role)
     if not named:
-        reason = ("no role was stated with the call; state one in"
-                  " actor_role")
+        reason = source or "the caller could not be identified"
     else:
         reason = (f"the role '{named}' does not hold the"
                   f" '{permission}' permission")
+        if source:
+            reason = reason + f" (role from {source})"
     return {
         "ok": False,
         "refused": True,
@@ -216,6 +218,7 @@ def refuse(action: str, role: Any) -> dict[str, Any]:
         "role": named,
         "permission": permission,
         "action": action,
+        "identity": source,
     }
 
 

@@ -36,11 +36,12 @@ def check(name: str, condition: object, detail: object = "") -> None:
 
 
 def call(action: str, **data):
-    # The tests act as the owner: every mutating action names its caller's
-    # role in the payload, and the access-control matrix is exercised
-    # separately in test_access_control.
+    # The tests act as the owner through the SDK's offline envelope token
+    # (``workpeg function test``), which the platform refuses on every route.
+    # That is the only call shape whose payload may name a role; the real
+    # identity path is covered by tests/test_identity.py.
     data.setdefault("actor_role", "owner")
-    return main(None, {"action": action, "data": data})
+    return main({"token": "test-token"}, {"action": action, "data": data})
 
 
 def reset() -> None:
