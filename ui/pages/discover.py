@@ -2433,6 +2433,7 @@ class BookStayPage(App):
                 end_at = dates.add_minutes(start_at, 90) or start_at
                 guest = self.name.strip() + " · party of " + self.party
             store.rows = {}
+            store.trips_cache = None
             await workpeg.add_row(bookings["uuid"], {
                 "data": {
                     "booking_id": booking_id,
@@ -2445,6 +2446,7 @@ class BookStayPage(App):
                 "position": stamp * 1000,
             })
             store.rows = {}
+            store.trips_cache = None
             await workpeg.add_row(payments["uuid"], {
                 "data": {
                     "payment_id": payment_id,
@@ -3095,13 +3097,23 @@ class TripsPage(App):
             {"id": "is_simulated", "name": "is_simulated", "type": "boolean", "position": 5000},
             {"id": "updated_at", "name": "updated_at", "type": "datetime", "position": 6000},
         ]
+        key = str(store.business) + ":" + name
         try:
-            all_tables = await workpeg.get_tables()
-            for t in all_tables:
+            # Filtered by namespace first: one exact call, and it cannot miss
+            # a table that the unfiltered list left on a later page.
+            for t in await workpeg.get_tables(name):
+                if t.get("name") == name or t.get("namespace") == name:
+                    store.tables[key] = t
+                    return t
+        except Exception:
+            pass
+        try:
+            for t in await workpeg.get_tables():
                 store.tables[str(store.business) + ":" + str(t.get("name"))] = t
                 if t.get("namespace"):
                     store.tables[str(store.business) + ":" + str(t.get("namespace"))] = t
                 if t.get("name") == name or t.get("namespace") == name:
+                    store.tables[key] = t
                     return t
         except Exception:
             pass
@@ -3109,17 +3121,19 @@ class TripsPage(App):
         if definition is None:
             return None
         try:
-            return await workpeg.create_table({
+            created = await workpeg.create_table({
                 "name": name,
                 "namespace": name,
                 "permission": "760",
                 "columns": definition,
             })
+            store.tables[key] = created
+            return created
         except Exception:
             try:
-                again = await workpeg.get_tables()
-                for t in again:
+                for t in await workpeg.get_tables(name):
                     if t.get("name") == name or t.get("namespace") == name:
+                        store.tables[key] = t
                         return t
             except Exception:
                 pass
@@ -3138,34 +3152,50 @@ class TripsPage(App):
 
     async def on_mount(self):
         set_title("My trips")
+        if store.trips_cache is not None:
+            # This session already fetched them: paint, then refresh quietly.
+            self.rows = store.trips_cache
+            self.loading = False
+            await self.refresh()
+            return
         await self.load_trips()
 
+    async def refresh(self):
+        """Reload without replacing what is already on screen."""
+        await self._load(False)
+
     async def load_trips(self):
-        self.loading = True
-        self.error = ""
+        await self._load(True)
+
+    async def _load(self, show_spinner):
+        if show_spinner:
+            self.loading = True
+            self.error = ""
         try:
             table = await self.booking_table("bookings")
-            if table is None:
-                self.rows = []
-                self.loading = False
-                return
-            raw = await self.read_rows(table["uuid"], 200)
             items = []
-            for row in raw:
-                data = row.get("data") or {}
-                item = {}
-                item["id"] = str(data.get("booking_id") or "")
-                item["room_code"] = str(data.get("room_code") or "")
-                item["guest"] = str(data.get("guest_label") or "")
-                item["start"] = str(data.get("start_at") or "")
-                item["end"] = str(data.get("end_at") or "")
-                item["status"] = str(data.get("booking_status") or "pending")
-                items.append(item)
-            items.reverse()
-            self.rows = items
+            if table is not None:
+                for row in await self.read_rows(table["uuid"], 200):
+                    data = row.get("data") or {}
+                    item = {}
+                    item["id"] = str(data.get("booking_id") or "")
+                    item["room_code"] = str(data.get("room_code") or "")
+                    item["guest"] = str(data.get("guest_label") or "")
+                    item["start"] = str(data.get("start_at") or "")
+                    item["end"] = str(data.get("end_at") or "")
+                    item["status"] = str(data.get("booking_status") or "pending")
+                    items.append(item)
+                items.reverse()
+                self.rows = items
+                store.trips_cache = items
+            elif show_spinner:
+                self.rows = []
+                store.trips_cache = []
         except Exception as e:
-            self.error = str(e) or "Your trips could not be loaded."
-        self.loading = False
+            if show_spinner:
+                self.error = str(e) or "Your trips could not be loaded."
+        if show_spinner:
+            self.loading = False
 
     def build(self):
         if self.loading:

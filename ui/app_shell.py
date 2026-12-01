@@ -56,6 +56,7 @@ class AppShell(Shell):
         has_staff = False
         email = ""
         name = ""
+        staff_viewer = False
         try:
             all_tables = await workpeg.get_tables()
             t_staff = None
@@ -100,7 +101,20 @@ class AppShell(Shell):
                     if role == "" and name and row_name and name == row_name:
                         role = str(data.get("role") or "")
 
-            if t_profile is not None:
+            # Whether this session is the hotel's own staff (or its founder).
+            # The demo selector previews other roles, but it must not turn a
+            # customer into staff, so the answer is kept beside the preview
+            # mode — and decided before the profile read, which only the
+            # hotel's own people need (a guest never sees onboarding).
+            if role in ["owner", "hotel_admin", "manager", "front_desk", "reservations",
+                        "housekeeping", "maintenance", "security", "finance"]:
+                staff_viewer = True
+            elif role == "guest" or role == "platform_admin":
+                staff_viewer = False
+            else:
+                staff_viewer = not has_staff and email != ""
+
+            if t_profile is not None and staff_viewer:
                 prow = await workpeg.get_rows(t_profile["uuid"], limit=1)
                 if len(prow) > 0:
                     flag = (prow[0].get("data") or {}).get("onboarding_complete")
@@ -109,18 +123,10 @@ class AppShell(Shell):
         except Exception:
             role = ""
             onboarded = False
+            staff_viewer = False
 
         self.onboarded = onboarded
-        # Whether this session is the hotel's own staff (or its founder). The
-        # demo mode selector previews other roles, but it must not turn a
-        # customer into staff, so the answer is kept beside the preview mode.
-        if role in ["owner", "hotel_admin", "manager", "front_desk", "reservations",
-                    "housekeeping", "maintenance", "security", "finance"]:
-            self.viewer_is_staff = True
-        elif role == "guest" or role == "platform_admin":
-            self.viewer_is_staff = False
-        else:
-            self.viewer_is_staff = not has_staff and email != ""
+        self.viewer_is_staff = staff_viewer
         mode = self.view_mode
         if mode in ["owner", "front_desk", "housekeeping", "maintenance"] and not self.viewer_is_staff:
             # A customer cannot open staff areas by editing the view-mode cookie.
