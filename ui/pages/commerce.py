@@ -92,8 +92,6 @@ class MarketplacePage(App):
     seed_used = State(False)
 
     async def on_mount(self):
-        if store.page_title != "Find a stay":
-            store.page_title = "Find a stay"
         set_title("Find a stay")
         await self.load()
 
@@ -506,8 +504,6 @@ class HotelDetailPage(App):
     busy = State(False)
 
     async def on_mount(self):
-        if store.page_title != "Book a stay":
-            store.page_title = "Book a stay"
         set_title("Book a stay")
         self.stay_id = route.stay_id or ""
         await self.load()
@@ -1262,8 +1258,6 @@ class BusinessReservationsPage(App):
     rows = State(0)
 
     async def on_mount(self):
-        if store.page_title != "Reservations":
-            store.page_title = "Reservations"
         set_title("Reservations")
         await self.load()
 

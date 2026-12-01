@@ -22,8 +22,6 @@ class CustomerBookingsPage(App):
     stays = State([])
 
     async def on_mount(self):
-        if store.page_title != "My bookings":
-            store.page_title = "My bookings"
         set_title("My bookings")
         await self.load()
 

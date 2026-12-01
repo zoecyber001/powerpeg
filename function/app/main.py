@@ -84,6 +84,7 @@ from typing import Any, Dict, List, Optional
 
 from . import commands
 from . import guestops
+from . import identity
 from . import quickpass
 from . import roles
 from . import roompower
@@ -1934,17 +1935,17 @@ def main(context=None, payload=None, **kwargs) -> Dict[str, Any]:
             row = data if isinstance(data, dict) else {}
             return handler(_hook_row_data(row, context))
 
-    # ---- Access control: the caller states its role, the matrix decides ----
-    # Mutating actions name the permission they need; an under-privileged or
-    # unidentified caller is refused on the record. Hooks above are the
-    # platform's own saves and carry no actor, so they are not gated.
+    # ---- Access control: the platform says who is calling ----
+    # Mutating actions name the permission they need. The role comes from this
+    # business's staff_members row for the signed-in person the platform names
+    # in the call context — never from the payload, which the caller controls.
+    # Hooks above are the platform's own saves and carry no actor, so they are
+    # not gated.
     permission = roles.permission_for_action(action)
     if permission is not None:
-        actor_role = ""
-        if isinstance(data, dict):
-            actor_role = data.get("actor_role", "")
+        actor_role, actor_source = identity.resolve_role(context, data)
         if not roles.role_may(actor_role, permission):
-            return roles.refuse(action, actor_role)
+            return roles.refuse(action, actor_role, actor_source)
 
     # ---- Staff & roles ----
     if action == "staff_add":

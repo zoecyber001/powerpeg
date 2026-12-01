@@ -35,8 +35,6 @@ class DevicePage(App):
     note = State("")
 
     async def on_mount(self):
-        if store.page_title != "RoomPower device":
-            store.page_title = "RoomPower device"
         set_title("RoomPower device")
         self.device_code = str(route.device_code or "")
         await self.load()

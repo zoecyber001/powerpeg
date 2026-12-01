@@ -50,8 +50,6 @@ class OverviewPage(App):
     mod_roompower = State("active")
 
     async def on_mount(self):
-        if store.page_title != "Hotel Operations Overview":
-            store.page_title = "Hotel Operations Overview"
         set_title("Hotel Operations Overview")
         on_table_change(self.on_live_change)
         await self.load()
@@ -343,7 +341,13 @@ class OverviewPage(App):
                     position = position + 1000
 
     async def ensure_guest(self):
-        """Ensure the signed-in user has an owner staff row on first load."""
+        """Found the hotel: give the first signed-in person an owner row.
+
+        Only on an empty staff list. This used to add (and re-promote) *any*
+        signed-in viewer as owner, which enrolled customers into hotel staff
+        just for opening the dashboard — a person already listed keeps the
+        role the owner gave them, and a guest is never enrolled.
+        """
         email = str(user.email or "").lower()
         name = str(user.name or "Hotel Owner")
         if email == "":
@@ -352,18 +356,8 @@ class OverviewPage(App):
         if table is None:
             return
         rows = await self.read_rows(table["uuid"], 200)
-        for row in rows:
-            data = row.get("data") or {}
-            row_email = str(data.get("email") or "").lower()
-            if row_email == email:
-                if data.get("role") == "" or data.get("role") == "guest":
-                    data["role"] = "owner"
-                    data["status"] = "active"
-                    store.rows = {}
-                    await workpeg.update_row(table["uuid"], row["uuid"], {
-                        "data": data,
-                    })
-                return
+        if len(rows) > 0:
+            return
         store.rows = {}
         await workpeg.add_row(table["uuid"], {
             "data": {

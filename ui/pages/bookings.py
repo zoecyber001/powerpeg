@@ -33,8 +33,6 @@ class BookingsPage(App):
     booking_rows = State(0)
 
     async def on_mount(self):
-        if store.page_title != "Bookings":
-            store.page_title = "Bookings"
         set_title("Bookings")
         await self.load()
 

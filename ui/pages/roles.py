@@ -36,8 +36,6 @@ class RolesPage(App):
     new_role = State("Front desk")
 
     async def on_mount(self):
-        if store.page_title != "Roles":
-            store.page_title = "Roles"
         set_title("Roles")
         await self.load()
 

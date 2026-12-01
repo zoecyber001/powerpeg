@@ -89,10 +89,16 @@ class DiscoverPage(App):
                 seen.append(key)
 
     async def on_mount(self):
-        if store.page_title != "Discover stays":
-            store.page_title = "Discover stays"
         set_title("Discover stays")
-        await self.load()
+        if store.stay_cache is not None:
+            # Paint the listings this session already built, then refresh.
+            self.listings = store.stay_cache
+            self.apply_filters()
+            self.loading = False
+        await self.refresh()
+
+    def remember(self):
+        store.stay_cache = self.listings
 
     async def table(self, name):
         key = str(store.business) + ":" + name
@@ -135,19 +141,21 @@ class DiscoverPage(App):
             {"id": "available", "name": "available", "type": "number", "position": 16000},
         ]
         try:
-            all_tables = await workpeg.get_tables()
-            for t in all_tables:
+            # Filtered by namespace first: one exact call, and it cannot miss
+            # a table that the unfiltered list left on a later page.
+            for t in await workpeg.get_tables(name):
+                if t.get("name") == name or t.get("namespace") == name:
+                    store.tables[str(store.business) + ":" + name] = t
+                    return t
+        except Exception:
+            pass
+        try:
+            for t in await workpeg.get_tables():
                 store.tables[str(store.business) + ":" + str(t.get("name"))] = t
                 if t.get("namespace"):
                     store.tables[str(store.business) + ":" + str(t.get("namespace"))] = t
                 if t.get("name") == name or t.get("namespace") == name:
                     return t
-        except Exception:
-            pass
-        try:
-            tables = await workpeg.get_tables(name)
-            if len(tables) > 0:
-                return tables[0]
         except Exception:
             pass
         definition = defs.get(name)
@@ -170,45 +178,110 @@ class DiscoverPage(App):
                 pass
             return None
 
+    async def room_listings(self):
+        """The marketplace without a listings table: this hotel's own rooms.
+
+        A business whose listings table could not be found or created still
+        has rooms, and a guest should see them rather than an error panel.
+        Occupied rooms read as unavailable, so they stay off the grid.
+        """
+        rooms_table = await self.table("rooms")
+        if rooms_table is None:
+            return []
+        hotel_name = "This hotel"
+        city = ""
+        profile_table = await self.table("hotel_profile")
+        if profile_table is not None:
+            found = await self.read_rows(profile_table["uuid"], 1)
+            if len(found) > 0:
+                pdata = found[0].get("data") or {}
+                hotel_name = str(pdata.get("hotel_name") or hotel_name)
+                city = str(pdata.get("city") or "")
+        out = []
+        for row in await self.read_rows(rooms_table["uuid"], 200):
+            room = row.get("data") or {}
+            code = str(room.get("room_code") or "")
+            available = str(room.get("status") or "") == "available"
+            if code != "":
+                out.append({"uuid": row.get("uuid"), "data": {
+                    "listing_id": "ROOM-" + code,
+                    "name": str(room.get("display_name") or room.get("room_type") or "Room " + code),
+                    "kind": "Hotel",
+                    "city": city,
+                    "area": str(room.get("area") or ""),
+                    "rating": self.number(room.get("star_rating")) or 5,
+                    "reviews": 0,
+                    "price": self.number(room.get("rate")),
+                    "old_price": 0,
+                    "pitch": hotel_name + " \u00b7 " + str(room.get("room_type") or "Room"),
+                    "amenities": "Wi-Fi, AC, Smart lock",
+                    "badge": "Direct" if available else "",
+                    "requires_id": True,
+                    "available": 1 if available else 0,
+                }})
+        return out
+
     async def load(self):
+        await self._load(False)
+
+    async def refresh(self):
+        """Reload without the spinner, keeping what is already on screen."""
+        await self._load(True)
+
+    async def _load(self, quiet):
         store.rows = {}
-        self.loading = True
+        if not quiet:
+            self.loading = True
         self.error = ""
         try:
             table = await self.table("listings")
             if table is None:
-                self.error = "The marketplace has no listings table yet."
+                # No listings table (not created yet, or creation refused):
+                # show the hotel's own rooms instead of a dead page.
+                self.listings = self.dedupe(self.live(self.normalise(await self.room_listings())))
+                self.apply_filters()
+                if len(self.listings) == 0:
+                    self.error = "The marketplace has no listings table yet."
+                self.remember()
                 self.loading = False
                 return
             rows = await self.read_rows(table["uuid"], 200)
-            if len(rows) == 0:
+            if len(rows) == 0 and not quiet:
                 await self.seed(table["uuid"])
                 store.rows = {}
                 rows = await self.read_rows(table["uuid"], 200)
-            rows = await self.ensure_restaurants(table["uuid"], rows)
-            rows = await self.ensure_services(table["uuid"], rows)
-            try:
-                rows = await self.ensure_marina(table["uuid"], rows)
-            except Exception:
-                rows = rows
-            try:
-                rows = await self.sync_hotel_rooms(table["uuid"], rows)
-            except Exception:
-                rows = rows
-            for row in rows:
-                data = row.get("data") or {}
-                if data.get("name") == "The Marina Grand":
-                    data["name"] = "Villa Monument Hotel"
-                    store.rows = {}
-                    await workpeg.update_row(table["uuid"], row["uuid"], {
-                        "data": data,
-                    })
-            await self.prune(table["uuid"], rows)
+            if not quiet:
+                # Bootstrap work, not live data: seeding the demo set, the
+                # restaurant/service/marina rows and the room mirror are all
+                # write-heavy. A revisit only re-reads the listings, so a
+                # cached page costs one request instead of two dozen.
+                rows = await self.ensure_restaurants(table["uuid"], rows)
+                rows = await self.ensure_services(table["uuid"], rows)
+                try:
+                    rows = await self.ensure_marina(table["uuid"], rows)
+                except Exception:
+                    rows = rows
+                try:
+                    rows = await self.sync_hotel_rooms(table["uuid"], rows)
+                except Exception:
+                    rows = rows
+                for row in rows:
+                    data = row.get("data") or {}
+                    if data.get("name") == "The Marina Grand":
+                        data["name"] = "Villa Monument Hotel"
+                        store.rows = {}
+                        await workpeg.update_row(table["uuid"], row["uuid"], {
+                            "data": data,
+                        })
+                await self.prune(table["uuid"], rows)
             self.listings = self.dedupe(self.live(self.normalise(rows)))
             self.apply_filters()
+            self.remember()
         except Exception as e:
-            self.listings = []
-            self.error = str(e) or "The marketplace could not be read."
+            # A quiet refresh keeps the listings already on screen.
+            if not quiet:
+                self.listings = []
+                self.error = str(e) or "The marketplace could not be read."
         self.loading = False
 
     async def seed(self, table_uuid):
@@ -988,19 +1061,21 @@ class StayDetailPage(App):
             {"id": "available", "name": "available", "type": "number", "position": 16000},
         ]
         try:
-            all_tables = await workpeg.get_tables()
-            for t in all_tables:
+            # Filtered by namespace first: one exact call, and it cannot miss
+            # a table that the unfiltered list left on a later page.
+            for t in await workpeg.get_tables(name):
+                if t.get("name") == name or t.get("namespace") == name:
+                    store.tables[str(store.business) + ":" + name] = t
+                    return t
+        except Exception:
+            pass
+        try:
+            for t in await workpeg.get_tables():
                 store.tables[str(store.business) + ":" + str(t.get("name"))] = t
                 if t.get("namespace"):
                     store.tables[str(store.business) + ":" + str(t.get("namespace"))] = t
                 if t.get("name") == name or t.get("namespace") == name:
                     return t
-        except Exception:
-            pass
-        try:
-            tables = await workpeg.get_tables(name)
-            if len(tables) > 0:
-                return tables[0]
         except Exception:
             pass
         definition = defs.get(name)
@@ -1131,8 +1206,6 @@ class StayDetailPage(App):
                 seen.append(key)
 
     async def on_mount(self):
-        if store.page_title != "Stay":
-            store.page_title = "Stay"
         set_title("Stay")
         self.stay_id = self.last_segment(location.pathname)
         await self.load_stay()
@@ -1733,19 +1806,21 @@ class BookStayPage(App):
             {"id": "available", "name": "available", "type": "number", "position": 16000},
         ]
         try:
-            all_tables = await workpeg.get_tables()
-            for t in all_tables:
+            # Filtered by namespace first: one exact call, and it cannot miss
+            # a table that the unfiltered list left on a later page.
+            for t in await workpeg.get_tables(name):
+                if t.get("name") == name or t.get("namespace") == name:
+                    store.tables[str(store.business) + ":" + name] = t
+                    return t
+        except Exception:
+            pass
+        try:
+            for t in await workpeg.get_tables():
                 store.tables[str(store.business) + ":" + str(t.get("name"))] = t
                 if t.get("namespace"):
                     store.tables[str(store.business) + ":" + str(t.get("namespace"))] = t
                 if t.get("name") == name or t.get("namespace") == name:
                     return t
-        except Exception:
-            pass
-        try:
-            tables = await workpeg.get_tables(name)
-            if len(tables) > 0:
-                return tables[0]
         except Exception:
             pass
         definition = defs.get(name)
@@ -1876,8 +1951,6 @@ class BookStayPage(App):
                 seen.append(key)
 
     async def on_mount(self):
-        if store.page_title != "Book a stay":
-            store.page_title = "Book a stay"
         set_title("Book a stay")
         self.stay_id = self.last_segment(location.pathname)
         await self.load_stay()
@@ -3064,8 +3137,6 @@ class TripsPage(App):
         return rows
 
     async def on_mount(self):
-        if store.page_title != "My trips":
-            store.page_title = "My trips"
         set_title("My trips")
         await self.load_trips()
 

@@ -51,8 +51,6 @@ class OperationsPage(App):
     ready_items = State([])
 
     async def on_mount(self):
-        if store.page_title != "Operations & Tasks":
-            store.page_title = "Operations & Tasks"
         set_title("Operations & Tasks")
         on_table_change(self.on_live_change)
         await self.load()

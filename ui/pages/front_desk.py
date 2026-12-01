@@ -49,8 +49,6 @@ class FrontDeskPage(App):
     request_count = State(0)
 
     async def on_mount(self):
-        if store.page_title != "Front desk":
-            store.page_title = "Front desk"
         set_title("Front desk")
         on_table_change(self.on_live_change)
         await self.load()
