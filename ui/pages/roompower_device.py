@@ -56,8 +56,6 @@ class RoomPowerDevicePage(App):
     pending_id = State("")
 
     async def on_mount(self):
-        if store.page_title != "AZ3166 twin":
-            store.page_title = "AZ3166 twin"
         set_title("AZ3166 twin")
         await self.load()
 

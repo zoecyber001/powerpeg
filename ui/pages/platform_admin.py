@@ -34,8 +34,6 @@ class PlatformAdminPage(App):
     uptime_pct = State("99.98%")
 
     async def on_mount(self):
-        if store.page_title != "Platform Administration":
-            store.page_title = "Platform Administration"
         set_title("Platform Administration")
         await self.load()
 

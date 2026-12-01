@@ -49,8 +49,6 @@ class RoomViewPage(App):
     ticks = State(0)
 
     async def on_mount(self):
-        if store.page_title != "Room view":
-            store.page_title = "Room view"
         set_title("Room view")
         set_interval(self.tick, 1500)
         on_table_change(self.on_live_change)

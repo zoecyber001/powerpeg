@@ -6,8 +6,8 @@ until the hotel profile is complete — ordinary owners never see
 module architecture or platform internals in the rail.
 """
 from workpeg.ui import (
-    Button, Column, Container, Icon, Outlet, Row, Select, Shell, Spacer, State, Text,
-    biz_url, cookie, set_color_scheme, set_theme, store, Theme,
+    Button, Column, Container, Icon, Menu, Outlet, Row, Shell, Spacer, State, Text,
+    biz_url, cookie, reload, set_color_scheme, set_theme, store, Theme,
     color_scheme, workpeg, user,
 )
 from workpeg.ui.scaffold import NavFixed, NavItem, NavSection, Scaffold
@@ -22,6 +22,7 @@ class AppShell(Shell):
     view_mode = State("")
     onboarded = State(True)
     resolved = State(False)
+    viewer_is_staff = State(False)
 
     async def on_mount(self):
         # This product is light-first: warm white canvas, ink text, orange accent.
@@ -53,11 +54,18 @@ class AppShell(Shell):
         role = ""
         onboarded = False
         has_staff = False
+        email = ""
+        name = ""
         try:
             all_tables = await workpeg.get_tables()
             t_staff = None
             t_profile = None
             for t in all_tables:
+                # Share the list with the page: without this the shell and the
+                # page each fetch every table on every navigation.
+                store.tables[str(store.business) + ":" + str(t.get("name"))] = t
+                if t.get("namespace"):
+                    store.tables[str(store.business) + ":" + str(t.get("namespace"))] = t
                 t_name = t.get("name")
                 t_ns = t.get("namespace")
                 if t_name == "staff_members" or t_ns == "staff_members":
@@ -103,7 +111,20 @@ class AppShell(Shell):
             onboarded = False
 
         self.onboarded = onboarded
+        # Whether this session is the hotel's own staff (or its founder). The
+        # demo mode selector previews other roles, but it must not turn a
+        # customer into staff, so the answer is kept beside the preview mode.
+        if role in ["owner", "hotel_admin", "manager", "front_desk", "reservations",
+                    "housekeeping", "maintenance", "security", "finance"]:
+            self.viewer_is_staff = True
+        elif role == "guest" or role == "platform_admin":
+            self.viewer_is_staff = False
+        else:
+            self.viewer_is_staff = not has_staff and email != ""
         mode = self.view_mode
+        if mode in ["owner", "front_desk", "housekeeping", "maintenance"] and not self.viewer_is_staff:
+            # A customer cannot open staff areas by editing the view-mode cookie.
+            mode = "guest"
         if mode == "guest":
             self.role = "guest"
             self.experience = "guest"
@@ -128,6 +149,7 @@ class AppShell(Shell):
             # (and be enrolled into) hotel operations just by visiting /.
             self.role = "guest"
             self.experience = "guest"
+            store.demo_role = "guest"
         else:
             self.role = role
             self.experience = "hotel"
@@ -188,25 +210,27 @@ class AppShell(Shell):
             "Platform Admin": "platform",
         }
         key = mapping.get(label) or "owner"
+        if key in ["owner", "front_desk", "housekeeping", "maintenance"] and not self.viewer_is_staff:
+            key = "guest"
         cookie.set("viewMode", key)
-        self.view_mode = key
+        # Navigate FIRST. The state writes below repaint the shell, and the
+        # guest gate reads the current path at paint time — so the URL must
+        # already be the new one, or a role pick lands on the blocked notice.
         if key == "guest":
+            navigate(biz_url("/discover"))
+            self.view_mode = key
             self.experience = "guest"
             self.role = "guest"
             store.demo_role = "guest"
             cookie.set("lastExperience", "guest")
-            navigate(biz_url("/discover"))
         elif key == "platform":
+            navigate(biz_url("/platform-admin"))
+            self.view_mode = key
             self.experience = "platform"
             self.role = "platform_admin"
             store.demo_role = "platform_admin"
             cookie.set("lastExperience", "platform")
-            navigate(biz_url("/platform-admin"))
         else:
-            self.experience = "hotel"
-            self.role = key
-            store.demo_role = key
-            cookie.set("lastExperience", "hotel")
             if key == "front_desk":
                 navigate(biz_url("/front-desk"))
             elif key == "housekeeping":
@@ -215,6 +239,11 @@ class AppShell(Shell):
                 navigate(biz_url("/roompower"))
             else:
                 navigate(biz_url("/"))
+            self.view_mode = key
+            self.experience = "hotel"
+            self.role = key
+            store.demo_role = key
+            cookie.set("lastExperience", "hotel")
 
     def guest_tail(self):
         """The part of the URL after /b/<business_id>, e.g. /front-desk."""
@@ -241,11 +270,53 @@ class AppShell(Shell):
         return tail[:7] == "/guest/"
 
     def open_discover(self):
-        # The shell only repaints when the store changes, so set the title the
-        # top bar reads: that rebuild re-evaluates the gate against the new
-        # path instead of leaving this notice on screen.
+        # This button replaces the shell's own body with the gate notice, and
+        # the runtime does not repaint a shell on a child-route change, so a
+        # plain navigate would leave the notice on screen. Reload from the new
+        # URL instead: the shell then builds around the marketplace.
         navigate(biz_url("/discover"))
-        store.page_title = "Discover stays"
+        reload()
+
+    def heading(self):
+        """The top bar's title, read from the URL.
+
+        Pages used to write store.page_title while mounting. That state write
+        repainted this shell in the middle of the new page's mount, and the
+        rebuild re-mounted the half-built child: clicking "Reserve this stay"
+        changed the URL to /book/<id> and left the body empty until a refresh.
+        Deriving the title from the path is read-only, and the runtime already
+        refreshes the top-nav slot on every child-route change.
+        """
+        path = str(location.pathname or "")
+        # Most specific first: the dict keeps insertion order.
+        table = {}
+        table["/roompower/room/"] = "Room view"
+        table["/roompower/"] = "RoomPower device"
+        table["/book/"] = "Book a stay"
+        table["/stay/"] = "Stay"
+        table["/marketplace/"] = "Stay"
+        table["/bookings/"] = "Booking"
+        table["/guest/"] = "Guest hub"
+        table["/customer/bookings"] = "My bookings"
+        table["/ecommerce/reservations"] = "Bookings"
+        table["/onboarding"] = "Hotel Onboarding"
+        table["/front-desk"] = "Front desk"
+        table["/roles"] = "Roles"
+        table["/operations"] = "Operations & Tasks"
+        table["/activity"] = "Activity log"
+        table["/platform-admin"] = "Platform Administration"
+        table["/quickpass"] = "QuickPass"
+        table["/bookings"] = "Bookings"
+        table["/roompower"] = "RoomPower"
+        table["/discover"] = "Discover stays"
+        table["/marketplace"] = "Discover stays"
+        table["/trips"] = "My trips"
+        for key in table:
+            if key in str(path):
+                return table[key]
+        if "/m/" in str(path):
+            return "Module"
+        return "Hotel Operations Overview"
 
     def guest_blocked(self):
         return Container(
@@ -271,19 +342,45 @@ class AppShell(Shell):
             },
         )
 
+    def mode_owner(self):
+        self.switch_mode("Hotel (Owner)")
+
+    def mode_front_desk(self):
+        self.switch_mode("Front Desk")
+
+    def mode_housekeeping(self):
+        self.switch_mode("Housekeeping")
+
+    def mode_maintenance(self):
+        self.switch_mode("Maintenance")
+
+    def mode_guest(self):
+        self.switch_mode("Guest Marketplace")
+
+    def mode_platform(self):
+        self.switch_mode("Platform Admin")
+
     def mode_button(self):
-        return Select(
-            options=[
-                "Hotel (Owner)",
-                "Front Desk",
-                "Housekeeping",
-                "Maintenance",
-                "Guest Marketplace",
-                "Platform Admin",
-            ],
-            value=self.mode_label(),
-            on_change=self.switch_mode,
-            size="md",
+        # A Menu, not a Select: the scaffold's top-bar left slot is
+        # `overflow: hidden`, which clipped every option inside a Select's
+        # panel. A Menu floats in position:fixed, so it opens over the page.
+        # Staff (and platform admins) keep the demo preview of every role; a
+        # customer only ever gets their own area, even with a tampered cookie.
+        if self.viewer_is_staff or self.current_experience() == "platform":
+            return Menu(
+                Button(self.mode_label(), variant="outline-gray", icon="chevron-down"),
+                Button("Hotel (Owner)", variant="ghost", on_click=self.mode_owner),
+                Button("Front Desk", variant="ghost", on_click=self.mode_front_desk),
+                Button("Housekeeping", variant="ghost", on_click=self.mode_housekeeping),
+                Button("Maintenance", variant="ghost", on_click=self.mode_maintenance),
+                Button("Guest Marketplace", variant="ghost", on_click=self.mode_guest),
+                Button("Platform Admin", variant="ghost", on_click=self.mode_platform),
+                placement="bottom",
+            )
+        return Menu(
+            Button(self.mode_label(), variant="outline-gray", icon="chevron-down"),
+            Button("Guest Marketplace", variant="ghost", on_click=self.mode_guest),
+            placement="bottom",
         )
 
     def build(self):
@@ -299,7 +396,7 @@ class AppShell(Shell):
                 ),
                 fixed=NavFixed(NavItem("Platform Admin", biz_url("/platform-admin"), icon="home")),
                 top_nav=Row(
-                    Text(store.page_title, weight="semibold"),
+                    Text(self.heading(), weight="semibold"),
                     Spacer(),
                     self.mode_button(),
                     gap=10, align="center",
@@ -332,7 +429,7 @@ class AppShell(Shell):
                 ),
                 fixed=NavFixed(NavItem("Discover", biz_url("/discover"), icon="home")),
                 top_nav=Row(
-                    Text(store.page_title, weight="semibold"),
+                    Text(self.heading(), weight="semibold"),
                     Spacer(),
                     self.mode_button(),
                     gap=10, align="center",
@@ -369,7 +466,7 @@ class AppShell(Shell):
                 ),
                 fixed=NavFixed(NavItem("Home", biz_url("/"), icon="home")),
                 top_nav=Row(
-                    Text(store.page_title, weight="semibold"),
+                    Text(self.heading(), weight="semibold"),
                     Spacer(),
                     self.mode_button(),
                     gap=10, align="center",
@@ -407,7 +504,7 @@ class AppShell(Shell):
                 ),
                 fixed=NavFixed(NavItem("Overview", biz_url("/"), icon="home")),
                 top_nav=Row(
-                    Text(store.page_title, weight="semibold"),
+                    Text(self.heading(), weight="semibold"),
                     Spacer(),
                     self.mode_button(),
                     gap=10, align="center",
@@ -446,7 +543,7 @@ class AppShell(Shell):
                 ),
                 fixed=NavFixed(NavItem("Overview", biz_url("/"), icon="home")),
                 top_nav=Row(
-                    Text(store.page_title, weight="semibold"),
+                    Text(self.heading(), weight="semibold"),
                     Spacer(),
                     self.mode_button(),
                     gap=10, align="center",
@@ -485,7 +582,7 @@ class AppShell(Shell):
                 ),
                 fixed=NavFixed(NavItem("Overview", biz_url("/"), icon="home")),
                 top_nav=Row(
-                    Text(store.page_title, weight="semibold"),
+                    Text(self.heading(), weight="semibold"),
                     Spacer(),
                     self.mode_button(),
                     gap=10, align="center",
@@ -529,7 +626,7 @@ class AppShell(Shell):
                 NavItem("Hotel Setup", biz_url("/onboarding"), icon="settings"),
             ),
             top_nav=Row(
-                Text(store.page_title, weight="semibold"),
+                Text(self.heading(), weight="semibold"),
                 Spacer(),
                 self.mode_button(),
                 gap=10, align="center",

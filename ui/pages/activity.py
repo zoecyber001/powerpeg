@@ -20,8 +20,6 @@ class ActivityPage(App):
     requests_feed = State([])
 
     async def on_mount(self):
-        if store.page_title != "Activity log":
-            store.page_title = "Activity log"
         set_title("Activity log")
         await self.load()
 

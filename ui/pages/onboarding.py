@@ -94,8 +94,6 @@ class OnboardingPage(App):
     staff_maintenance_email = State("")
 
     async def on_mount(self):
-        if store.page_title != "Hotel Onboarding":
-            store.page_title = "Hotel Onboarding"
         set_title("Hotel Onboarding")
         await self.load()
 

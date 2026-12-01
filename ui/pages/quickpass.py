@@ -36,8 +36,6 @@ class QuickPassPage(App):
     check_in_count = State(0)
 
     async def on_mount(self):
-        if store.page_title != "QuickPass":
-            store.page_title = "QuickPass"
         set_title("QuickPass")
         await self.load()
 

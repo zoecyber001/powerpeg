@@ -46,8 +46,6 @@ class RoomPowerPage(App):
     room_count = State(0)
 
     async def on_mount(self):
-        if store.page_title != "RoomPower":
-            store.page_title = "RoomPower"
         set_title("RoomPower")
         await self.load()
 

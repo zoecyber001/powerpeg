@@ -47,8 +47,6 @@ class GuestHubPage(App):
     sending = State(False)
 
     async def on_mount(self):
-        if store.page_title != "Guest hub":
-            store.page_title = "Guest hub"
         set_title("Guest hub")
         on_table_change(self.on_live_change)
         await self.load()

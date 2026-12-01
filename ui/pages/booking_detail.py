@@ -23,8 +23,6 @@ class BookingDetailPage(App):
     check_in = State({})
 
     async def on_mount(self):
-        if store.page_title != "Booking":
-            store.page_title = "Booking"
         set_title("Booking")
         await self.load()
 
